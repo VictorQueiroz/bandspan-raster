@@ -1,0 +1,51 @@
+Contour Scan patch for Clipper2's clipper.core.h
+Copyright: Angus Johnson 2010-2025
+License: Boost Software License 1.0 (see licenses/polygon.txt)
+
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.core.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.core.h
+@@ -959,5 +959,6 @@
+
+-    double det = dy1 * dx2 - dy2 * dx1;
++    double det = std::fma(dy1, dx2, -(dy2 * dx1));
+     if (det == 0.0) return false;
+-    double t = ((ln1a.x - ln2a.x) * dy2 - (ln1a.y - ln2a.y) * dx2) / det;
++    double t = std::fma(static_cast<double>(ln1a.x - ln2a.x), dy2,
++                        -(static_cast<double>(ln1a.y - ln2a.y) * dx2)) / det;
+     if (t <= 0.0) ip = ln1a;
+@@ -966,4 +967,4 @@
+     {
+-      ip.x = static_cast<T>(ln1a.x + t * dx1);
+-      ip.y = static_cast<T>(ln1a.y + t * dy1);
++      ip.x = static_cast<T>(std::fma(t, dx1, static_cast<double>(ln1a.x)));
++      ip.y = static_cast<T>(std::fma(t, dy1, static_cast<double>(ln1a.y)));
+ #ifdef USINGZ
+@@ -1011,4 +1012,7 @@
+     double dx2 = static_cast<double>(seg2b.x - seg2a.x);
+-    double cp = dy1 * dx2 - dy2 * dx1;
++    // Keep contraction identical on targets with and without hardware FMA.
++    double cp = std::fma(dy1, dx2, -(dy2 * dx1));
+     if (cp == 0) return false; // ie parallel segments
++    const double offset_x = static_cast<double>(seg1a.x - seg2a.x);
++    const double offset_y = static_cast<double>(seg1a.y - seg2a.y);
+
+@@ -1017,3 +1021,3 @@
+       //result **includes** segments that touch at an end point
+-      double t = ((seg1a.x - seg2a.x) * dy2 - (seg1a.y - seg2a.y) * dx2);
++      double t = std::fma(offset_x, dy2, -(offset_y * dx2));
+       if (t == 0) return true;
+@@ -1025,3 +1029,3 @@
+
+-      t = ((seg1a.x - seg2a.x) * dy1 - (seg1a.y - seg2a.y) * dx1);
++      t = std::fma(offset_x, dy1, -(offset_y * dx1));
+       if (t == 0) return true;
+@@ -1033,3 +1037,3 @@
+       //result **excludes** segments that touch at an end point
+-      double t = ((seg1a.x - seg2a.x) * dy2 - (seg1a.y - seg2a.y) * dx2);
++      double t = std::fma(offset_x, dy2, -(offset_y * dx2));
+       if (t == 0) return false;
+@@ -1041,3 +1045,3 @@
+
+-      t = ((seg1a.x - seg2a.x) * dy1 - (seg1a.y - seg2a.y) * dx1);
++      t = std::fma(offset_x, dy1, -(offset_y * dx1));
+       if (t == 0) return false;
