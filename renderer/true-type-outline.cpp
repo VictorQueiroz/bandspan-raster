@@ -293,7 +293,7 @@ struct Variations {
 
         const unsigned tupleBytes = normalized.size() * 2;
         std::vector<Point> accumulated(total);
-        const bool keepPositioned = !floatPositions && !wholeGrid && kind == VariationPoints::Outline;
+        const bool keepPositioned = !wholeGrid && kind == VariationPoints::Outline;
         const bool separateOffsets = floatPositions && kind != VariationPoints::Outline;
         const bool floatUpdates = floatPositions || keepPositioned;
         if (floatUpdates && !separateOffsets) {
@@ -354,7 +354,7 @@ struct Variations {
                 for (const auto &contour : contours) {
                     const auto n = contour.end + 1 - start;
                     interpolateContour(points.subspan(start, n), std::span(explicitPoints).subspan(start, n),
-                                       std::span(deltas).subspan(start, n), !floatPositions && !wholeGrid);
+                                       std::span(deltas).subspan(start, n), keepPositioned);
                     start += n;
                 }
                 for (unsigned i = 0; i < total; ++i) {

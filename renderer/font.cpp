@@ -68,6 +68,13 @@ struct Font::State {
     RasterizationOptions options;
     bool combineGlyphMasks{};
     std::array<MaskSlot, 256> masks;
+
+    void refreshNamedHint(bool descriptor) {
+        const bool useInstanceHeights = opticalSize.needsNamedGrid(false) && !detail::defaultHintInstance(face);
+        namedHint = detail::hintMetrics(face, true, useInstanceHeights, descriptor);
+        type1Hint = type1MasterOutline.prepareHint(face, namedHint);
+    }
+
 #ifdef CONTOUR_SCAN_COMPARISONS
     detail::Comparisons comparisons;
 #endif
@@ -119,8 +126,7 @@ bool Font::loadFace(std::vector<std::uint8_t> bytes, long faceIndex, bool requir
     FT_ULong cffLength = 0;
     state->cffWinding = !FT_Load_Sfnt_Table(next, FT_MAKE_TAG('C', 'F', 'F', ' '), 0, nullptr, &cffLength) && cffLength != 0;
     state->hint = detail::hintMetrics(next);
-    state->namedHint = detail::hintMetrics(next, true, false, state->options.hintMetadata == HintMetadata::Descriptor);
-    state->type1Hint = state->type1MasterOutline.prepareHint(next, state->namedHint);
+    state->refreshNamedHint(state->options.hintMetadata == HintMetadata::Descriptor);
     state->instanceHint.reset();
     state->instanceHintMetrics.reset();
     state->opticalHintSize = 0;
@@ -154,8 +160,7 @@ void Font::setRasterizationOptions(RasterizationOptions options) {
         const bool descriptor = options.hintMetadata == HintMetadata::Descriptor;
         state->cffMatrixScale = descriptor ? detail::cff::matrixScale(state->face) : 1;
         if (state->opticalSize.select(state->face, 0, options.opticalAxisPrecision)) {
-            state->namedHint = detail::hintMetrics(state->face, true, false, descriptor);
-            state->type1Hint = state->type1MasterOutline.prepareHint(state->face, state->namedHint);
+            state->refreshNamedHint(descriptor);
         }
     }
     if (state->options.opticalAxisPrecision != options.opticalAxisPrecision ||
