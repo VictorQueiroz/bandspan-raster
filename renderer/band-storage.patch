@@ -1,0 +1,194 @@
+--- a/CPP/Clipper2Lib/src/clipper.engine.cpp
++++ b/CPP/Clipper2Lib/src/clipper.engine.cpp
+@@ -827,7 +827,22 @@
+   {
+     if (!minima_list_sorted_)
+     {
+-      std::stable_sort(minima_list_.begin(), minima_list_.end(), LocMinSorter()); //#594
++      if (minima_list_.size() <= 16)
++      {
++        // Stable insertion sort avoids a temporary allocation for a short band.
++        for (size_t i = 1; i < minima_list_.size(); ++i)
++        {
++          auto entry = std::move(minima_list_[i]);
++          size_t j = i;
++          while (j && LocMinSorter()(entry, minima_list_[j - 1]))
++          {
++            minima_list_[j] = std::move(minima_list_[j - 1]);
++            --j;
++          }
++          minima_list_[j] = std::move(entry);
++        }
++      }
++      else std::stable_sort(minima_list_.begin(), minima_list_.end(), LocMinSorter());
+       minima_list_sorted_ = true;
+     }
+     LocalMinimaList::const_reverse_iterator i;
+@@ -1576,7 +1591,14 @@
+     for (; ; )
+     {
+       //NB if preserveCollinear == true, then only remove 180 deg. spikes
+-      if (IsCollinear(op2->prev->pt, op2->pt, op2->next->pt) &&
++      const auto between = [](int64_t a, int64_t b, int64_t c) {
++        return (a < b && b < c) || (a > b && b > c);
++      };
++      // A strict interior coordinate excludes duplicates and a collinear reversal.
++      const bool keep = preserve_collinear_ &&
++        (between(op2->prev->pt.x, op2->pt.x, op2->next->pt.x) ||
++         between(op2->prev->pt.y, op2->pt.y, op2->next->pt.y));
++      if (!keep && IsCollinear(op2->prev->pt, op2->pt, op2->next->pt) &&
+         (op2->pt == op2->prev->pt ||
+           op2->pt == op2->next->pt || !preserve_collinear_ ||
+           DotProduct(op2->prev->pt, op2->pt, op2->next->pt) < 0))
+@@ -2194,8 +2216,8 @@
+       }
+       bot_y_ = y;  // bot_y_ == bottom of scanbeam
+       if (!PopScanline(y)) break;  // y new top of scanbeam
+-      DoIntersections(y);
+-      DoTopOfScanbeam(y);
++      const bool projected = actives_ && actives_->next_in_ael && !DoIntersections(y);
++      DoTopOfScanbeam(y, projected);
+       while (PopHorz(e)) DoHorizontal(*e);
+     }
+     if (succeeded_) ProcessHorzJoins();
+@@ -2391,13 +2413,15 @@
+     }
+   }
+ 
+-  void ClipperBase::DoIntersections(const int64_t top_y)
++  bool ClipperBase::DoIntersections(const int64_t top_y)
+   {
+     if (BuildIntersectList(top_y))
+     {
+       ProcessIntersectList();
+       intersect_nodes_.clear();
+-    }
++      return true;
++    }
++    return false;
+   }
+ 
+   void ClipperBase::AddNewIntersectNode(Active& e1, Active& e2, int64_t top_y)
+@@ -2752,7 +2776,7 @@
+     UpdateEdgeIntoAEL(&horz); // end of an intermediate horiz.
+   }
+ 
+-  void ClipperBase::DoTopOfScanbeam(const int64_t y)
++  void ClipperBase::DoTopOfScanbeam(const int64_t y, bool projected)
+   {
+     sel_ = nullptr;  // sel_ is reused to flag horizontals (see PushHorz below)
+     Active* e = actives_;
+@@ -2776,7 +2800,7 @@
+             PushHorz(*e);  // horizontals are processed later
+         }
+       }
+-      else // i.e. not the top of the edge
++      else if (!projected) // Intersections can overwrite the projected positions.
+         e->curr_x = TopX(*e, y);
+ 
+       e = e->next_in_ael;
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.engine.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.engine.h
+@@ -239,7 +239,7 @@
+ 		void IntersectEdges(Active &e1, Active &e2, const Point64& pt);
+ 		inline void DeleteFromAEL(Active &e);
+ 		inline bool PrepareIntersectionSort(const int64_t top_y);
+-		void DoIntersections(const int64_t top_y);
++		bool DoIntersections(const int64_t top_y);
+ 		void AddNewIntersectNode(Active &e1, Active &e2, const int64_t top_y);
+ 		bool BuildIntersectList(const int64_t top_y);
+ 		void ProcessIntersectList();
+@@ -252,7 +252,7 @@
+ 		void DoHorizontal(Active &horz);
+ 		bool ResetHorzDirection(const Active &horz, const Vertex* max_vertex,
+ 			int64_t &horz_left, int64_t &horz_right);
+-		void DoTopOfScanbeam(const int64_t top_y);
++		void DoTopOfScanbeam(const int64_t top_y, bool projected);
+ 		Active *DoMaxima(Active &e);
+ 		void JoinOutrecPaths(Active &e1, Active &e2);
+ 		void FixSelfIntersects(OutRec* outrec);
+--- a/CPP/Clipper2Lib/src/clipper.rectclip.cpp
++++ b/CPP/Clipper2Lib/src/clipper.rectclip.cpp
+@@ -333,7 +333,7 @@
+     OutPt2* result;
+     if (curr_idx == 0 || start_new)
+     {
+-      result = &op_container_.emplace_back(OutPt2());
++      result = AllocatePoint();
+       result->pt = pt;
+       result->next = result;
+       result->prev = result;
+@@ -344,7 +344,7 @@
+       --curr_idx;
+       OutPt2* prevOp = results_[curr_idx];
+       if (prevOp->pt == pt)  return prevOp;
+-      result = &op_container_.emplace_back(OutPt2());
++      result = AllocatePoint();
+       result->owner_idx = curr_idx;
+       result->pt = pt;
+       result->next = prevOp->next;
+@@ -911,7 +911,7 @@
+       }
+ 
+       //clean up after every loop
+-      op_container_ = std::deque<OutPt2>();
++      ResetPoints();
+       results_.clear();
+       for (OutPt2List &edge : edges_) edge.clear();
+       start_locs_.clear();
+@@ -943,7 +943,7 @@
+       }
+       results_.clear();
+ 
+-      op_container_ = std::deque<OutPt2>();
++      ResetPoints();
+       start_locs_.clear();
+     }
+     return result;
+@@ -954,7 +954,7 @@
+     if (rect_.IsEmpty() || path.size() < 2) return;
+ 
+     results_.clear();
+-    op_container_ = std::deque<OutPt2>();
++    ResetPoints();
+     start_locs_.clear();
+ 
+     size_t i = 1, highI = path.size() - 1;
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.rectclip.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.rectclip.h
+@@ -44,7 +44,23 @@
+     const Path64 rect_as_path_;
+     const Point64 rect_mp_;
+     Rect64 path_bounds_;
++    // Nodes must keep stable addresses until the current input ring is done.
++    static constexpr size_t inlineCount = 64;
++    alignas(OutPt2) unsigned char inlinePoints_[inlineCount * sizeof(OutPt2)];
++    size_t usedPoints_ = 0;
+     std::deque<OutPt2> op_container_;
++    OutPt2* AllocatePoint()
++    {
++      static_assert(std::is_trivially_destructible_v<OutPt2>);
++      if (usedPoints_ < inlineCount)
++        return new (inlinePoints_ + sizeof(OutPt2) * usedPoints_++) OutPt2();
++      return &op_container_.emplace_back();
++    }
++    void ResetPoints()
++    {
++      usedPoints_ = 0;
++      op_container_.clear();
++    }
+     OutPt2List results_;  // each path can be broken into multiples
+     OutPt2List edges_[8]; // clockwise and counter-clockwise
+     std::vector<Location> start_locs_;
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.core.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.core.h
+@@ -735,6 +735,9 @@
+     // 32-bit factors fit in a single signed 64-bit multiplication.
+     if (static_cast<uint32_t>(a | b | c | d) == 0)
+       return (a >> 32) * (b >> 32) == (c >> 32) * (d >> 32);
++    // Unequal residues modulo 2^64 prove the full products differ.
++    if (static_cast<uint64_t>(a) * static_cast<uint64_t>(b) !=
++        static_cast<uint64_t>(c) * static_cast<uint64_t>(d)) return false;
+     // nb: unsigned values needed for calculating overflow carry
+     const auto abs_a = static_cast<uint64_t>(std::abs(a));
+     const auto abs_b = static_cast<uint64_t>(std::abs(b));

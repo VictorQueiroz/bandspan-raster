@@ -330,7 +330,14 @@ inline void accumulateEdge(Clipper2Lib::Point64 start, Clipper2Lib::Point64 end,
     const auto slopeX = fixedSlope(dx, dy);
     if (slopeX <= std::numeric_limits<int>::min() || slopeX >= std::numeric_limits<int>::max())
         return;
-    const auto slopeY = dx ? fixedSlope(dy, std::abs(dx)) : 0;
+    // Inside one column or across a single boundary, mergeEdge needs no
+    // reciprocal slope. Only near-vertical edges can reach its sentinel.
+    auto slopeY = std::int64_t{0};
+    bool haveReciprocal = false;
+    if (x0 != x1 && std::abs(dx) <= (std::abs(dy) >> 18)) {
+        slopeY = fixedSlope(dy, std::abs(dx));
+        haveReciprocal = true;
+    }
     const int firstRow = std::max(bottom, std::min(y0, y1) >> 12);
     const int lastRow = std::min(topRow, (std::max(y0, y1) + grid - 1) >> 12);
     const bool vertical = x0 == x1 || slopeY <= -std::numeric_limits<int>::max() ||
@@ -354,9 +361,10 @@ inline void accumulateEdge(Clipper2Lib::Point64 start, Clipper2Lib::Point64 end,
         }
         const int from = std::clamp(x0 + int((std::int64_t(slopeX) * (clippedA - a)) >> 12), left * grid, right * grid);
         const int to = std::clamp(x1 + int((std::int64_t(slopeX) * (clippedB - b)) >> 12), left * grid, right * grid);
-        if ((std::max(from, to) >> 12) - (std::min(from, to) >> 12) > 1 &&
-            (slopeY <= std::numeric_limits<int>::min() || slopeY >= std::numeric_limits<int>::max()))
-            continue;
+        if (!haveReciprocal && (std::max(from, to) >> 12) - (std::min(from, to) >> 12) > 1) {
+            slopeY = fixedSlope(dy, std::abs(dx));
+            haveReciprocal = true;
+        }
         mergeEdge(deltas + (row - bottom) * stride, left, from, to, clippedB - clippedA, int(slopeY));
     }
 }

@@ -60,3 +60,20 @@ FreeType's grayscale renderer integrates coverage into cells. Bandspan builds an
 The released optimization removes temporary storage from two places. The single-threaded WebAssembly reactor recycles C++ allocations up to 8 KiB in ten size classes, with 160 KiB of reserved linear memory per instance. Exhausted classes and large allocations use the system allocator. The grayscale font path counts nonhorizontal edges and extends the ink bounds during subdivision. This avoids storing and rereading a second edge list. Color filling retains its directed edges. TrueType contours reserve space from their decoded point counts. The synthetic bounds test covers horizontal-only geometry, fractional coordinates, curves and contour closure.
 
 The [paired measurements](../website/benchmark.json) contain all four sizes, individual samples and both binary hashes. These uninstrumented medians are the release numbers.
+
+## Why glyph 21 needs polygon union
+
+The witness is Crimson Text Regular glyph ID 21, drawn at 13 px into a 26 × 26 A8 surface with x = 13/3 + 0.25 and baseline = 13.375. Both paths start with the same three clipped rings (51, 8 and 20 vertices). Nonzero union produces two boundary rings (67 and 7 vertices). Two new intersections near glyph-local (7.10054, 0.01397) and (7.79611, 0.00558) delimit an interior overlap. Reversing the three input rings leaves the original edges crossing inside that pixel.
+
+| At canvas (11, 13) | Signed area accumulator | Magnitude shifted right by 4 | Final A8 |
+|---|---:|---:|---:|
+| Nonzero union | −3,890 | 243 | 243 |
+| Reversed input rings | −4,143 | 258 | 255 |
+
+These values come from replaying the captured directed edges through the same row accumulator. The overcount is 253 area units before the 8-bit clamp. The other 675 pixels match. The [WASM replay](../tools/verify-renderer-pixels.mjs) pins the exact font hash, the crossing pixel and the SHA-256 of the entire mask. It fails on the union-bypass binary. The [native regression](../tests/bounded-coverage.cpp) checks the same nonzero-winding requirement with overlapping synthetic rectangles and an independently constructed outer boundary.
+
+The optimized sweep keeps the union. When a scan interval has already projected its edges and no intersections moved them, it reuses their x positions. Short minima lists use stable insertion sort. Temporary clip nodes have inline storage for the first 64 nodes and a deque for overflow. Ring cleanup can retain a collinear midpoint whenever a coordinate lies strictly between its neighbors and collinear preservation is enabled. Unequal low 64-bit products also establish non-collinearity without computing the high halves.
+
+In the area integrator, same-column and adjacent-column spans use their endpoint widths. They need the reciprocal slope only for the existing near-vertical classification. When the absolute horizontal delta is greater than the absolute vertical delta divided by 2^18, the reciprocal scaled by 4096 is below 2^30, safely inside the sentinel. Other edges still take the original classification, and a span covering more than two columns computes its reciprocal on first use. The font decoder also expands short TrueType point-flag runs in local storage.
+
+The release check compared all 52,080 masks (1,191,626,304 coverage bytes) to the previous deployed WASM. Every byte matched. The separate 2,048-case polygon replay emitted identical ordered clipping and union vertices (2,418,240 bytes). Timing samples for the five specimen glyphs at all four sizes are in the [benchmark report](../website/benchmark.json).

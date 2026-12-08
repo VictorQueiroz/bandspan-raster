@@ -1,5 +1,6 @@
 // Compare two built reactors against the same TrueType font and draw sequence.
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { WASI } from 'node:wasi';
 
@@ -17,6 +18,18 @@ async function load(file) {
   return api;
 }
 const engines = await Promise.all([load(before),load(after)]);
+// Pin the complete mask independently of the two-build comparison. Only the
+// published specimen file owns this glyph ID and expected coverage.
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+if (sha256(font) === '48e6c5d5ad1d01599d374ecb817e15890d1feb3b8a3a88e527d44c90389e1f06') {
+  for (const api of engines) {
+    const ptr = api.begin_canvas(26,26);
+    assert(api.draw_glyph(21,13,13/3+.25,13.375,0));
+    const mask = new Uint8Array(api.memory.buffer,ptr,26*26);
+    assert.equal(mask[13*26+11],243,'Nonzero union at the crossing');
+    assert.equal(sha256(mask),'f5918455bafa1d414dd0cc9a1b2b46b2c0f7aca579877e33d5b1c9392b637c72');
+  }
+}
 let glyphCount = 0;
 for (let i=0; i<font.readUInt16BE(4); i++) {
   const off=12+i*16;

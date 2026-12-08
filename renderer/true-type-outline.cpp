@@ -408,6 +408,8 @@ struct Variations {
 };
 
 bool simpleGlyph(Reader &reader, int contourCount, int origin, GlyphOutline &out) {
+    if (unsigned(contourCount) > reader.remaining.size() / 2) return false;
+    out.contours.reserve(contourCount);
     for (int i = 0; i < contourCount; ++i) {
         const auto end = reader.number(2);
         if (end >= maxPoints || (!out.contours.empty() && end <= out.contours.back().end))
@@ -419,13 +421,19 @@ bool simpleGlyph(Reader &reader, int contourCount, int origin, GlyphOutline &out
         return reader.valid;
 
     const auto count = out.contours.back().end + 1;
-    std::vector<std::uint8_t> flags;
-    flags.reserve(count);
-    while (reader.valid && flags.size() < count) {
+    std::array<std::uint8_t, 128> localFlags;
+    std::vector<std::uint8_t> overflow;
+    if (count > localFlags.size()) overflow.resize(count);
+    auto* flags = overflow.empty() ? localFlags.data() : overflow.data();
+    for (unsigned i = 0; reader.valid && i < count;) {
         const auto value = reader.number(1);
-        const auto repeat = value & 8 ? reader.number(1) + 1 : 1;
-        if (repeat > count - flags.size()) return false;
-        flags.insert(flags.end(), repeat, value);
+        flags[i++] = value;
+        if (value & 8) {
+            const auto additional = reader.number(1);
+            if (additional > count - i) return false;
+            std::fill_n(flags + i, additional, value);
+            i += additional;
+        }
     }
     if (!reader.valid) return false;
 

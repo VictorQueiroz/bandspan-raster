@@ -29,6 +29,26 @@ bool checkOutlineBounds() {
            compact.bounds() == full.bounds() && compact.contours == full.contours;
 }
 
+// Both rectangles have the same winding. Their overlap partly covers a
+// destination pixel, so summing the two coverages would overfill it.
+bool checkUnionOverlap() {
+    Outline overlap, boundary;
+    const auto rect = [](Outline& p, double x0, double x1) {
+        p.move({x0, 1});
+        p.line({x1, 1});
+        p.line({x1, 5});
+        p.line({x0, 5});
+        p.close();
+    };
+    rect(overlap, 1.125, 1.625);
+    rect(overlap, 1.375, 1.875);
+    rect(boundary, 1.125, 1.875);
+    std::array<std::uint8_t, 64> a{}, b{};
+    return draw(overlap, a.data(), 8, 8, 0, 8, false) &&
+           draw(boundary, b.data(), 8, 8, 0, 8, false) &&
+           b[4 * 8 + 1] > 0 && b[4 * 8 + 1] < 255 && a == b;
+}
+
 bool checkCrossingOffsets() {
     constexpr int maxSlope = 64, maxStep = 128;
     // At each tick, assign distances newly reached or passed by that tick.
@@ -220,5 +240,5 @@ bool checkWinding() {
 } // namespace
 
 int main() {
-    return checkOutlineBounds() && checkCrossingOffsets() && checkWinding() && checkPacking() ? 0 : 1;
+    return checkUnionOverlap() && checkOutlineBounds() && checkCrossingOffsets() && checkWinding() && checkPacking() ? 0 : 1;
 }
