@@ -67,7 +67,7 @@ async function loadBenchmarks() {
   if (previous) {
     document.querySelector('#profile').textContent = 'At ' + largest.size +
       ' px, first draws took ' + previous.firstBandspan.toFixed(2) + ' µs on the previous build and ' +
-      largest.firstBandspan.toFixed(2) + ' µs on this build. Bandspan tracks edge directions during polygon union so it can skip intersection tests on runs that advance strictly along one axis on the exact grid.';
+      largest.firstBandspan.toFixed(2) + ' µs on this build. Bandspan rejects neighboring edges that cannot join before computing their distance, and records the next active edge height as each closed bound advances.';
   }
   document.querySelector('#protocol').textContent = report.cpu + ' · Node ' + report.node +
     ' · ' + report.font + ' · ' + report.glyphs + '. Each warmed-up WebAssembly renderer ran ' +

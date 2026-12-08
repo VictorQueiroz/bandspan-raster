@@ -1,0 +1,120 @@
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.engine.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.engine.h
+@@ -277,6 +277,9 @@
+ 		void ProcessHorzJoins();
+ 
+ 		void Split(Active& e, const Point64& pt);
++        void JoinNeighbors(Active& left, Active& right, const Point64& pt);
++        inline bool CanJoin(const Active& e, const Active& neighbor,
++          const Point64& pt, bool checkDistance, double tolerance) const;
+ 		inline void CheckJoinLeft(Active& e,
+ 			const Point64& pt, bool check_curr_x = false);
+ 		inline void CheckJoinRight(Active& e,
+--- a/CPP/Clipper2Lib/src/clipper.engine.cpp
++++ b/CPP/Clipper2Lib/src/clipper.engine.cpp
+@@ -1910,7 +1910,9 @@
+       return;
+     }
+ 
+-    InsertScanline(e->top.y);
++    if (scanActiveTops_) nextActiveTop_ = std::max(nextActiveTop_, e->top.y);
++    else InsertScanline(e->top.y);
++    if (!IsHotEdge(*e)) return;
+     CheckJoinLeft(*e, e->bot);
+     CheckJoinRight(*e, e->bot, true); // (#500)
+   }
+@@ -2980,61 +2982,43 @@
+     }
+   }
+ 
+-  void ClipperBase::CheckJoinLeft(Active& e,
+-    const Point64& pt, bool check_curr_x)
++  void ClipperBase::JoinNeighbors(Active& left, Active& right, const Point64& pt)
++  {
++    if (left.outrec->idx == right.outrec->idx)
++      AddLocalMaxPoly(left, right, pt);
++    else if (left.outrec->idx < right.outrec->idx)
++      JoinOutrecPaths(left, right);
++    else
++      JoinOutrecPaths(right, left);
++    left.join_with = JoinWith::Right;
++    right.join_with = JoinWith::Left;
++  }
++
++  inline bool ClipperBase::CanJoin(const Active& e, const Active& neighbor,
++    const Point64& pt, bool checkDistance, double tolerance) const
++  {
++    if (!checkDistance && e.curr_x != neighbor.curr_x) return false;
++    if (!IsHotEdge(e) || !IsHotEdge(neighbor) ||
++      IsHorizontal(e) || IsHorizontal(neighbor) ||
++      (has_open_paths_ && (IsOpen(e) || IsOpen(neighbor)))) return false;
++    if ((pt.y < e.top.y + 2 || pt.y < neighbor.top.y + 2) &&
++      (e.bot.y > pt.y || neighbor.bot.y > pt.y)) return false;
++    // Collinearity is required even when the projected positions are close.
++    if (!IsCollinear(e.top, pt, neighbor.top)) return false;
++    return !checkDistance ||
++      !(PerpendicDistFromLineSqrd(pt, neighbor.bot, neighbor.top) > tolerance);
++  }
++
++  inline void ClipperBase::CheckJoinLeft(Active& e, const Point64& pt, bool check_curr_x)
+   {
+     Active* prev = e.prev_in_ael;
+-    if (!prev ||
+-      !IsHotEdge(e) || !IsHotEdge(*prev) ||
+-      IsHorizontal(e) || IsHorizontal(*prev) ||
+-      IsOpen(e) || IsOpen(*prev) ) return;
+-    if ((pt.y < e.top.y + 2 || pt.y < prev->top.y + 2) &&
+-      ((e.bot.y > pt.y) || (prev->bot.y > pt.y))) return; // avoid trivial joins
+-
+-    if (check_curr_x)
+-    {
+-      if (PerpendicDistFromLineSqrd(pt, prev->bot, prev->top) > 0.25) return;
+-    }
+-    else if (e.curr_x != prev->curr_x) return;
+-    if (!IsCollinear(e.top, pt, prev->top)) return;
+-
+-    if (e.outrec->idx == prev->outrec->idx)
+-      AddLocalMaxPoly(*prev, e, pt);
+-    else if (e.outrec->idx < prev->outrec->idx)
+-      JoinOutrecPaths(e, *prev);
+-    else
+-      JoinOutrecPaths(*prev, e);
+-    prev->join_with = JoinWith::Right;
+-    e.join_with = JoinWith::Left;
+-  }
+-
+-  void ClipperBase::CheckJoinRight(Active& e,
+-    const Point64& pt, bool check_curr_x)
++    if (prev && CanJoin(e, *prev, pt, check_curr_x, 0.25)) JoinNeighbors(*prev, e, pt);
++  }
++
++  inline void ClipperBase::CheckJoinRight(Active& e, const Point64& pt, bool check_curr_x)
+   {
+     Active* next = e.next_in_ael;
+-    if (!next ||
+-      !IsHotEdge(e) || !IsHotEdge(*next) ||
+-      IsHorizontal(e) || IsHorizontal(*next) ||
+-      IsOpen(e) || IsOpen(*next)) return;
+-    if ((pt.y < e.top.y +2 || pt.y < next->top.y +2) &&
+-      ((e.bot.y > pt.y) || (next->bot.y > pt.y))) return; // avoid trivial joins
+-
+-    if (check_curr_x)
+-    {
+-      if (PerpendicDistFromLineSqrd(pt, next->bot, next->top) > 0.35) return;
+-    }
+-    else if (e.curr_x != next->curr_x) return;
+-    if (!IsCollinear(e.top, pt, next->top)) return;
+-
+-    if (e.outrec->idx == next->outrec->idx)
+-      AddLocalMaxPoly(e, *next, pt);
+-    else if (e.outrec->idx < next->outrec->idx)
+-      JoinOutrecPaths(e, *next);
+-    else
+-      JoinOutrecPaths(*next, e);
+-
+-    e.join_with = JoinWith::Right;
+-    next->join_with = JoinWith::Left;
++    if (next && CanJoin(e, *next, pt, check_curr_x, 0.35)) JoinNeighbors(e, *next, pt);
+   }
+ 
+   inline bool GetHorzExtendedHorzSeg(OutPt*& op, OutPt*& op2)

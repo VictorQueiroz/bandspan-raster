@@ -125,3 +125,22 @@ For off-grid segments, the denominator and each parameter numerator of a strict 
 The counters measure branch frequency. The independently timed [benchmark](../website/benchmark.json) measures the entire first draw, including outline preparation, clipping, the rest of the union sweep and coverage accumulation.
 
 A separate CPU profile sampled 100,000 first draws at 13 px on the optimized build. Of 10,022 samples under the draw call, 3,422 included union execution. Only 19 landed in the general segment predicate (0.6% of union samples). Advancing active edges accounted for 376 of those union samples (11.0%) and left/right join checks for 334 (9.8%). Another 2,149 landed in the execution frame that contains inlined code. Instrumenting that frame by operation would distinguish the larger remaining costs.
+
+## Active edges and neighboring joins
+
+The five-glyph first-draw workload reached the following branches on the previous build. A bound advances when the sweep reaches the next vertex on an active edge. The distance column counts right-side checks for which the old code evaluated the perpendicular distance. The last column counts those same candidates whose endpoints fail the exact collinearity condition.
+
+| Size | Bound advances | Left / right join checks | Right-side distances | Distances avoidable by collinearity |
+|---|---:|---:|---:|---:|
+| 13 px | 233 | 250 / 250 | 153 | 146 |
+| 32 px | 309 | 321 / 341 | 200 | 191 |
+| 64 px | 455 | 459 / 499 | 300 | 295 |
+| 92 px | 531 | 530 / 581 | 358 | 348 |
+
+None of the specimen candidates joined. During a closed union, advancing a nonhorizontal edge now records its next height directly. An edge without an output ring can skip both neighbor probes. A same-position check compares projected x first. A distance-based check tests exact collinearity before the floating-point distance calculation. Closed inputs also avoid following the two pointers to the open-path flags. The two directions retain their squared-distance thresholds (0.25 left and 0.35 right), the same winding operations, and the original order when stitching output rings. After a successful left join the right probe reads the updated edge state.
+
+The synthetic join regression covers two contours that share a sloped boundary. On the original sweep, the aligned shape and its reflection each executed three successful joins, with the left/right counts reversed. Offsetting one endpoint by a single coordinate unit exercises the change from the shared boundary to an open notch. The regression checks the ordered vertices for all six combinations.
+
+The four-size release benchmark alternated this build with the previous production WASM for 123 measured rounds per size. The median elapsed first-draw time decreased by 4.9%, 8.6%, 2.8%, and 3.8%, respectively. Host contention was high during these measurements.
+
+To check the earlier 2.2% slowdown at 64 px, a separate experiment rotated three binaries through all six execution orders. Each timed sample drew five distinct glyphs on each of 20 fresh faces, excluding face opening. Over 246 rounds, simultaneous median thread CPU times were 52.73 µs for the pre-intersection build (d546cd6), 52.00 µs for the intersection build (2d315c6), and 51.87 µs for the join build. Median elapsed times were 66.18, 65.29, and 66.55 µs. An earlier 123-round elapsed-only rotation also found the intersection build faster than its predecessor, but the join build slower than the intersection build. The historical 64 px slowdown did not repeat. The join build used slightly less CPU at that size, while the sign of its elapsed-time change depended on the run.

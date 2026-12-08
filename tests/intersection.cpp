@@ -72,6 +72,39 @@ static bool checkCrossingRing() {
     return true;
 }
 
+// Two contours share a diagonal across multiple bound updates. Reflection
+// exercises the opposite neighbor, and moving the lower tip opens a notch.
+static bool checkNeighborJoins() {
+    using namespace Clipper2Lib;
+    for (int reflection : {1, -1}) {
+        const auto p = [reflection](int x, int y) { return Point64{x * reflection, y}; };
+        for (int offset : {-1, 0, 1}) {
+            const Paths64 input{
+                {p(-12,0), p(0,0), p(4,4), p(8,8), p(-12,8)},
+                {p(2+offset,2), p(12,2), p(12,10), p(10,10), p(6,6)}
+            };
+            Clipper64 clip;
+            clip.AddSubject(input);
+            Paths64 result;
+            if (!clip.Execute(ClipType::Union, FillRule::NonZero, result)) return false;
+            Path64 expected;
+            if (reflection == 1) {
+                if (offset > 0) expected = {p(4,4), p(6,6), p(3,2)};
+                else expected = {p(2,2)};
+                expected.insert(expected.end(), {p(12,2), p(12,10), p(10,10), p(8,8),
+                                                 p(-12,8), p(-12,0), p(0,0)});
+            } else {
+                expected = {p(-12,0), p(-12,8), p(8,8), p(10,10), p(12,10), p(12,2)};
+                if (offset > 0) expected.insert(expected.end(), {p(3,2), p(6,6), p(4,4)});
+                else expected.push_back(p(2,2));
+                expected.push_back(p(0,0));
+            }
+            if (result.size() != 1 || result.front() != expected) return false;
+        }
+    }
+    return true;
+}
+
 int main() {
     using Clipper2Lib::Point64;
     using Clipper2Lib::SegmentsIntersect;
@@ -91,6 +124,10 @@ int main() {
         !SegmentsIntersect(bottom, top, start, Point64{-4, -4}, true) ||
         !SegmentsIntersect(bottom, top, start, Point64{-4, 4})) {
         std::fputs("The predicate changed an exact endpoint or crossing.\n", stderr);
+        return EXIT_FAILURE;
+    }
+    if (!checkNeighborJoins()) {
+        std::fputs("Neighbor joins changed the shared boundary or the open notch.\n", stderr);
         return EXIT_FAILURE;
     }
     if (!checkCrossingRing()) {
