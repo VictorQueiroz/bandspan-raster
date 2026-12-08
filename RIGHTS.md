@@ -1,1 +1,1 @@
-Copyright © 2026 Victor Queiroz. Third-party components retain their respective licenses and notices in the licenses directory.
+Original renderer code is available under the [MIT License](LICENSE). Third-party components retain their respective licenses and notices in the [licenses directory](licenses/).
