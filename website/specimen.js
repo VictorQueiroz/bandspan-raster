@@ -67,7 +67,7 @@ async function loadBenchmarks() {
   if (previous) {
     document.querySelector('#profile').textContent = 'At ' + largest.size +
       ' px, first draws took ' + previous.firstBandspan.toFixed(2) + ' µs on the previous build and ' +
-      largest.firstBandspan.toFixed(2) + ' µs on this build. Bandspan reuses contour bounds across bands and stores short union event lists and output rings locally.';
+      largest.firstBandspan.toFixed(2) + ' µs on this build. Bandspan selects the next union scanline from active edges and sorted contour minima, and copies cleaned rings directly when they need no intersection repair.';
   }
   document.querySelector('#protocol').textContent = report.cpu + ' · Node ' + report.node +
     ' · ' + report.font + ' · ' + report.glyphs + '. Each warmed-up WebAssembly renderer ran ' +

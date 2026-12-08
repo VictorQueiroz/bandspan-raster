@@ -17,22 +17,33 @@ static bool checkStrictGrid() {
         state = state * 1664525u + 1013904223u;
         return (std::int64_t(state % 65) - 32) * unit;
     };
+    const auto agrees = [](const std::array<Point64, 4>& pts) {
+        const auto& [a,b,c,d] = pts;
+        const double dx1 = b.x-a.x, dy1 = b.y-a.y;
+        const double dx2 = d.x-c.x, dy2 = d.y-c.y;
+        const double ox = a.x-c.x, oy = a.y-c.y;
+        const double det = std::fma(dy1, dx2, -(dy2*dx1));
+        const double t = std::fma(ox, dy2, -(oy*dx2));
+        const double u = std::fma(ox, dy1, -(oy*dx1));
+        const auto interior = [det](double v) {
+            return std::min(0.,det) < v && v < std::max(0.,det);
+        };
+        return Clipper2Lib::SegmentsIntersect(a,b,c,d) == (interior(t) && interior(u));
+    };
     for (auto origin : std::array<std::int64_t, 5>{0, bound, -bound, bound + 1, -bound - 1}) {
         for (int trial = 0; trial < 4096; ++trial) {
             std::array<Point64, 4> pts;
             for (auto& p : pts) p = Point64{origin + offset(), origin + offset()};
-            const auto& [a,b,c,d] = pts;
-            const double dx1 = b.x-a.x, dy1 = b.y-a.y;
-            const double dx2 = d.x-c.x, dy2 = d.y-c.y;
-            const double ox = a.x-c.x, oy = a.y-c.y;
-            const double det = std::fma(dy1, dx2, -(dy2*dx1));
-            const double t = std::fma(ox, dy2, -(oy*dx2));
-            const double u = std::fma(ox, dy1, -(oy*dx1));
-            const auto interior = [det](double v) {
-                return std::min(0.,det) < v && v < std::max(0.,det);
-            };
-            if (Clipper2Lib::SegmentsIntersect(a,b,c,d) != (interior(t) && interior(u)))
-                return false;
+            if (!agrees(pts)) return false;
+            // Exercise both the fixed grid and the floating-point filter, including
+            // intersections within a single coordinate unit of an endpoint.
+            pts[0].x += 1;
+            pts[2].y -= 3;
+            if (trial & 2) {
+                pts[3] = pts[0];
+                pts[3].y += (trial & 4) ? 1 : -1;
+            }
+            if (!agrees(pts)) return false;
         }
     }
     return true;

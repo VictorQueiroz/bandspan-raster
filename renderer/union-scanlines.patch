@@ -1,0 +1,212 @@
+--- a/CPP/Clipper2Lib/src/clipper.engine.cpp
++++ b/CPP/Clipper2Lib/src/clipper.engine.cpp
+@@ -863,9 +863,11 @@
+       else std::stable_sort(minima_list_.begin(), minima_list_.end(), LocMinSorter());
+       minima_list_sorted_ = true;
+     }
+-    LocalMinimaList::const_reverse_iterator i;
+-    for (i = minima_list_.rbegin(); i != minima_list_.rend(); ++i)
+-      InsertScanline((*i)->vertex->pt.y);
++    nextActiveTop_ = std::numeric_limits<int64_t>::min();
++    scanActiveTops_ = !has_open_paths_ && cliptype_ == ClipType::Union;
++    if (!scanActiveTops_)
++      for (auto i = minima_list_.rbegin(); i != minima_list_.rend(); ++i)
++        InsertScanline((*i)->vertex->pt.y);
+ 
+     current_locmin_iter_ = minima_list_.begin();
+     actives_ = nullptr;
+@@ -929,6 +931,11 @@
+ 
+   void ClipperBase::InsertScanline(int64_t y)
+   {
++    if (scanActiveTops_)
++    {
++      nextActiveTop_ = std::max(nextActiveTop_, y);
++      return;
++    }
+     if (scanline_list_.empty() && scanlineCount_ < inlineScanlines)
+     {
+       // Sorted ascending, with the next (largest) event at the end.
+@@ -948,6 +955,17 @@
+ 
+   bool ClipperBase::PopScanline(int64_t& y)
+   {
++    if (scanActiveTops_)
++    {
++      // Horizontal bounds have drained. A closed bound's only future event
++      // is its current top. Local minima already form a descending stream.
++      const bool hasMin = current_locmin_iter_ != minima_list_.end();
++      if (!actives_ && !hasMin) return false;
++      y = nextActiveTop_;
++      if (hasMin) y = std::max(y, (*current_locmin_iter_)->vertex->pt.y);
++      nextActiveTop_ = std::numeric_limits<int64_t>::min();
++      return true;
++    }
+     if (scanlineCount_)
+     {
+       y = scanlines_[--scanlineCount_];
+@@ -1627,6 +1645,7 @@
+ 
+     OutPt* startOp = outrec->pts, * op2 = startOp;
+     size_t count = 0;
++    bool needsRepair = false;
+     for (; ; )
+     {
+       //NB if preserveCollinear == true, then only remove 180 deg. spikes
+@@ -1651,16 +1670,20 @@
+           DisposeOutPts(outrec);
+           return 0;
+         }
++        needsRepair = false;
+         count = 0;
+         startOp = op2;
+         continue;
+       }
++      if (!needsRepair && op2->prev != op2->next->next)
++        needsRepair = SegmentsIntersect(op2->prev->pt, op2->pt, op2->next->pt, op2->next->next->pt);
+       ++count;
+       op2 = op2->next;
+       if (op2 == startOp) break;
+     }
++    if (!needsRepair) return count;
+     FixSelfIntersects(outrec);
+-    return count;
++    return 0;
+   }
+ 
+   void ClipperBase::DoSplitOp (OutRec* outrec, OutPt* splitOp)
+@@ -2821,6 +2844,7 @@
+   void ClipperBase::DoTopOfScanbeam(const int64_t y, bool projected)
+   {
+     sel_ = nullptr;  // sel_ is reused to flag horizontals (see PushHorz below)
++    auto unchangedTop = std::numeric_limits<int64_t>::min();
+     Active* e = actives_;
+     while (e)
+     {
+@@ -2842,11 +2866,17 @@
+             PushHorz(*e);  // horizontals are processed later
+         }
+       }
+-      else if (!projected) // Intersections can overwrite the projected positions.
+-        e->curr_x = TopX(*e, y);
++      else
++      {
++        // Updated bounds publish their tops through InsertScanline. Retain
++        // the greatest top of the bounds that survive this height unchanged.
++        unchangedTop = std::max(unchangedTop, e->top.y);
++        if (!projected) e->curr_x = TopX(*e, y);
++      }
+ 
+       e = e->next_in_ael;
+     }
++    if (scanActiveTops_) nextActiveTop_ = std::max(nextActiveTop_, unchangedTop);
+   }
+ 
+ 
+@@ -3132,7 +3162,20 @@
+       {
+         // nb: CleanCollinear can add to outrec_list_
+         const auto count = CleanCollinear(outrec);
+-        if (outrec->pts) path.reserve(count);
++        if (count >= 4)
++        {
++          // The completed cleanup traversal counted every vertex, excluded
++          // duplicates, and found no split. Copy in BuildPath64's ring order.
++          path.resize(count);
++          auto* vertex = reverse_solution_ ? outrec->pts : outrec->pts->next;
++          for (auto& point : path)
++          {
++            point = vertex->pt;
++            vertex = reverse_solution_ ? vertex->prev : vertex->next;
++          }
++          solutionClosed.emplace_back(std::move(path));
++          continue;
++        }
+         //closed paths should always return a Positive orientation
+         if (BuildPath64(outrec->pts, reverse_solution_, false, path))
+           solutionClosed.emplace_back(std::move(path));
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.core.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.core.h
+@@ -770,6 +770,11 @@
+     else if (ab < cd) return -1;
+     else return 0;
+ #else
++    if (static_cast<uint32_t>(a | b | c | d) == 0)
++    {
++      const int64_t ab = (a >> 32) * (b >> 32), cd = (c >> 32) * (d >> 32);
++      return (ab > cd) - (ab < cd);
++    }
+     const auto ab = MultiplyUInt64(std::abs(a), std::abs(b));
+     const auto cd = MultiplyUInt64(std::abs(c), std::abs(d));
+ 
+@@ -964,10 +969,12 @@
+     double dx2 = static_cast<double>(ln2b.x - ln2a.x);
+     double dy2 = static_cast<double>(ln2b.y - ln2a.y);
+ 
+-    double det = std::fma(dy1, dx2, -(dy2 * dx1));
++    // A horizontal clip edge makes one term of each determinant zero.
++    double det = dy2 == 0 ? dy1 * dx2 : std::fma(dy1, dx2, -(dy2 * dx1));
+     if (det == 0.0) return false;
+-    double t = std::fma(static_cast<double>(ln1a.x - ln2a.x), dy2,
+-                        -(static_cast<double>(ln1a.y - ln2a.y) * dx2)) / det;
++    const double offsetProduct = static_cast<double>(ln1a.y - ln2a.y) * dx2;
++    double t = (dy2 == 0 ? -offsetProduct :
++      std::fma(static_cast<double>(ln1a.x - ln2a.x), dy2, -offsetProduct)) / det;
+     if (t <= 0.0) ip = ln1a;
+     else if (t >= 1.0) ip = ln1b;
+     else
+@@ -1027,6 +1034,11 @@
+       if (static_cast<uint32_t>(bits) == 0 &&
+           fits(seg1a) && fits(seg1b) && fits(seg2a) && fits(seg2b))
+       {
++        // In this exact domain, disjoint projections exclude an interior crossing.
++        if (std::max(seg1a.x, seg1b.x) < std::min(seg2a.x, seg2b.x) ||
++            std::max(seg2a.x, seg2b.x) < std::min(seg1a.x, seg1b.x) ||
++            std::max(seg1a.y, seg1b.y) < std::min(seg2a.y, seg2b.y) ||
++            std::max(seg2a.y, seg2b.y) < std::min(seg1a.y, seg1b.y)) return false;
+         const int64_t dx1 = (seg1b.x - seg1a.x) >> 32, dy1 = (seg1b.y - seg1a.y) >> 32;
+         const int64_t dx2 = (seg2b.x - seg2a.x) >> 32, dy2 = (seg2b.y - seg2a.y) >> 32;
+         const int64_t ox = (seg1a.x - seg2a.x) >> 32, oy = (seg1a.y - seg2a.y) >> 32;
+@@ -1040,11 +1052,28 @@
+     double dx1 = static_cast<double>(seg1b.x - seg1a.x);
+     double dy2 = static_cast<double>(seg2b.y - seg2a.y);
+     double dx2 = static_cast<double>(seg2b.x - seg2a.x);
+-    // Keep contraction identical on targets with and without hardware FMA.
+-    double cp = std::fma(dy1, dx2, -(dy2 * dx1));
+-    if (cp == 0) return false; // ie parallel segments
+     const double offset_x = static_cast<double>(seg1a.x - seg2a.x);
+     const double offset_y = static_cast<double>(seg1a.y - seg2a.y);
++    if (!inclusive)
++    {
++      // Each determinant contains two x*y products. This envelope covers
++      // rounding both products, their difference, and comparison to det.
++      const double error = 0x1p-48 * (std::abs(dx1) + std::abs(dx2) + std::abs(offset_x))
++                                   * (std::abs(dy1) + std::abs(dy2) + std::abs(offset_y));
++      const double det = dy1 * dx2 - dy2 * dx1;
++      if (std::abs(det) > error)
++      {
++        const double t = offset_x * dy2 - offset_y * dx2;
++        const double u = offset_x * dy1 - offset_y * dx1;
++        const double lo = std::min(0., det), hi = std::max(0., det);
++        const double low = std::min(t,u), high = std::max(t,u);
++        if (low < lo - error || high > hi + error) return false;
++        if (low > lo + error && high < hi - error) return true;
++      }
++    }
++    // Retain the fused decision at endpoints and near cancellation.
++    double cp = std::fma(dy1, dx2, -(dy2 * dx1));
++    if (cp == 0) return false;
+ 
+     if (inclusive)
+     {
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.engine.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.engine.h
+@@ -227,6 +227,8 @@
+         static constexpr unsigned inlineScanlines = 16;
+         int64_t scanlines_[inlineScanlines];
+         unsigned scanlineCount_ = 0;
++        bool scanActiveTops_ = false;
++        int64_t nextActiveTop_ = 0;
+ 		IntersectNodeList intersect_nodes_;
+         HorzSegmentList horz_seg_list_;
+ 		std::vector<HorzJoin> horz_join_list_;
