@@ -2,6 +2,8 @@
 
 Bandspan Raster converts lines and Bézier outlines into antialiased, row-major 8-bit coverage masks. It clips contours into horizontal bands, resolves their filled spans with nonzero winding, and accumulates partial pixel coverage. The optional font adapter handles outline preparation, color layers, SVG gradients, and overlapping glyphs. Both gradient painters use a generated 16 × 16 ordered threshold tile by default.
 
+[Try the live glyph specimen](https://projects.bandspan-raster.victorqueiroz.dev/)
+
 ## Use from C++23
 
 Place the checkout under `vendor/bandspan-raster`, add it to your CMake build, and link the outline library.
@@ -36,3 +38,5 @@ cmake --build build/wasm --target contour
 The resulting `build/wasm/contour.wasm` is a WASI reactor. The [export definitions](renderer/reactor.cpp) describe the font input, drawing surface and configuration ABI. In C++, callers may supply their own 256 thresholds through `RasterizationOptions::gradientDither`. The [generator](tools/rank-spectrum.mjs) and verification script reproduce every default rank from seed 42.
 
 Parts of the font adapter use the FreeType Project. Polygon clipping uses Clipper2, and SVG parsing uses NanoSVG. The optional comparison module uses msdfgen and stb. Distribution notices are in [licenses](licenses/).
+
+Build the website from the compiled reactor with `tools/build-website.sh` and serve `build/website/` over HTTP. The bundled Crimson Text specimen is distributed under the license in `website/FONT-LICENSE.txt`.
