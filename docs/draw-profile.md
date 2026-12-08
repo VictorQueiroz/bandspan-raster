@@ -77,3 +77,22 @@ The optimized sweep keeps the union. When a scan interval has already projected 
 In the area integrator, same-column and adjacent-column spans use their endpoint widths. They need the reciprocal slope only for the existing near-vertical classification. When the absolute horizontal delta is greater than the absolute vertical delta divided by 2^18, the reciprocal scaled by 4096 is below 2^30, safely inside the sentinel. Other edges still take the original classification, and a span covering more than two columns computes its reciprocal on first use. The font decoder also expands short TrueType point-flag runs in local storage.
 
 The release check compared all 52,080 masks (1,191,626,304 coverage bytes) to the previous deployed WASM. Every byte matched. The separate 2,048-case polygon replay emitted identical ordered clipping and union vertices (2,418,240 bytes). Timing samples for the five specimen glyphs at all four sizes are in the [benchmark report](../website/benchmark.json).
+
+## First-draw union sweep and row writes
+
+On the deployed `e5b988a` build, union was the largest timed stage at every specimen size. The stage probe drew five distinct glyphs on each fresh face, with 20 warm-up passes followed by 180 measured passes. The union interval covers adding the clipped subjects, running the nonzero sweep, constructing its output and releasing its temporary nodes. The row interval covers integrating the signed deltas, compositing and writing A8. Instrumentation affects these percentages. The release benchmark below uses the uninstrumented binaries.
+
+| Size | Outline preparation | Union | Edge accumulation | Row writes |
+|---|---:|---:|---:|---:|
+| 13 px | 26.9% | 49.4% | 13.3% | 2.7% |
+| 32 px | 20.4% | 35.9% | 20.9% | 5.1% |
+| 64 px | 13.4% | 37.0% | 15.1% | 14.0% |
+| 92 px | 11.1% | 33.6% | 14.5% | 20.9% |
+
+The sweep stores up to 16 distinct pending event heights in ascending order, taking the largest next. Overflow transfers all heights to the original priority queue. Each clipper owns storage for its first 128 output points. It can reclaim those points together after copying the output paths. Larger sweeps retain individually allocated overflow points. Cleanup also counts vertices on its existing traversal so output vectors can reserve space. The sweep still resolves crossings and winding before coverage integration.
+
+For outlines spanning multiple bands, the renderer computes each contour's bounds once. It passes contained contours through and constructs the rectangle clipper on the first crossing. A repeated start uses temporary storage only when the closure rule calls for it. The row writer integrates four consecutive deltas in their original order and copies the four resulting bytes directly when all four destination bytes are zero. Existing ink uses the selected compositing rule. The optimized stage probe still attributed 35–40% of the draw to union across the four sizes.
+
+The crowded-band native regression draws 64 contours across a clipped surface with a mixture of transparent and partially opaque pixels. It checks both source-over and maximum compositing against full-surface checksums captured on the previous renderer. The polygon replay also compares ordered vertices for 2,048 deterministic cases. The release pixel check compares 52,080 masks against the previous production WASM, including an independent golden check on the entire Crimson Text glyph 21 mask.
+
+The [release benchmark](../website/benchmark.json) retains all samples from three series of 41 rounds. The middle series reverses size order. Each round alternates the renderer order, and build order alternates independently. Timings vary with host activity, so compare the two builds within each size. The table on the site shows the pooled medians.

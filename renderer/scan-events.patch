@@ -1,0 +1,356 @@
+--- a/CPP/Clipper2Lib/src/clipper.engine.cpp
++++ b/CPP/Clipper2Lib/src/clipper.engine.cpp
+@@ -315,9 +315,24 @@
+     return cnt;
+   }
+ 
+-  inline OutPt* DuplicateOp(OutPt* op, bool insert_after)
+-  {
+-    OutPt* result = new OutPt(op->pt, op->outrec);
++  inline OutPt* ClipperBase::NewPoint(const Point64& pt, OutRec* owner)
++  {
++    static_assert(std::is_trivially_destructible_v<OutPt>);
++    if (usedPoints_ < localPointCount)
++      return ::new (localPoints_ + sizeof(OutPt) * usedPoints_++) OutPt(pt, owner);
++    spilledPoints_ = true;
++    return new OutPt(pt, owner);
++  }
++
++  inline void ClipperBase::ReleasePoint(OutPt* point)
++  {
++    if (spilledPoints_ && reinterpret_cast<uintptr_t>(point) -
++        reinterpret_cast<uintptr_t>(localPoints_) >= sizeof(localPoints_)) delete point;
++  }
++
++  inline OutPt* ClipperBase::DuplicateOp(OutPt* op, bool insert_after)
++  {
++    OutPt* result = NewPoint(op->pt, op->outrec);
+     if (insert_after)
+     {
+       result->next = op->next;
+@@ -335,25 +350,27 @@
+     return result;
+   }
+ 
+-  inline OutPt* DisposeOutPt(OutPt* op)
++  inline OutPt* ClipperBase::DisposeOutPt(OutPt* op)
+   {
+     OutPt* result = op->next;
+     op->prev->next = op->next;
+     op->next->prev = op->prev;
+-    delete op;
++    ReleasePoint(op);
+     return result;
+   }
+ 
+ 
+-  inline void DisposeOutPts(OutRec* outrec)
+-  {
++  inline void ClipperBase::DisposeOutPts(OutRec* outrec)
++  {
++    // All local nodes are reclaimed together after the output has been copied.
++    if (!spilledPoints_) { outrec->pts = nullptr; return; }
+     OutPt* op = outrec->pts;
+     op->prev->next = nullptr;
+     while (op)
+     {
+       OutPt* tmp = op;
+       op = op->next;
+-      delete tmp;
++      ReleasePoint(tmp);
+     };
+     outrec->pts = nullptr;
+   }
+@@ -805,6 +822,7 @@
+   void ClipperBase::CleanUp()
+   {
+     DeleteEdges(actives_);
++    scanlineCount_ = 0;
+     scanline_list_ = std::priority_queue<int64_t>();
+     intersect_nodes_.clear();
+     DisposeAllOutRecs();
+@@ -911,12 +929,30 @@
+ 
+   void ClipperBase::InsertScanline(int64_t y)
+   {
++    if (scanline_list_.empty() && scanlineCount_ < inlineScanlines)
++    {
++      // Sorted ascending, with the next (largest) event at the end.
++      unsigned i = scanlineCount_;
++      while (i && scanlines_[i - 1] > y) --i;
++      if (i && scanlines_[i - 1] == y) return;
++      std::move_backward(scanlines_ + i, scanlines_ + scanlineCount_, scanlines_ + scanlineCount_ + 1);
++      scanlines_[i] = y;
++      ++scanlineCount_;
++      return;
++    }
++    for (unsigned i = 0; i < scanlineCount_; ++i) scanline_list_.push(scanlines_[i]);
++    scanlineCount_ = 0;
+     scanline_list_.push(y);
+   }
+ 
+ 
+   bool ClipperBase::PopScanline(int64_t& y)
+   {
++    if (scanlineCount_)
++    {
++      y = scanlines_[--scanlineCount_];
++      return true;
++    }
+     if (scanline_list_.empty()) return false;
+     y = scanline_list_.top();
+     scanline_list_.pop();
+@@ -941,6 +977,8 @@
+       delete outrec;
+     }
+     outrec_list_.resize(0);
++    usedPoints_ = 0;
++    spilledPoints_ = false;
+   }
+ 
+   void ClipperBase::DisposeVerticesAndLocalMinima()
+@@ -1426,7 +1464,7 @@
+       }
+     }
+ 
+-    OutPt* op = new OutPt(pt, outrec);
++    OutPt* op = NewPoint(pt, outrec);
+     outrec->pts = op;
+     return op;
+   }
+@@ -1568,7 +1606,7 @@
+     else if (pt == op_back->pt)
+       return op_back;
+ 
+-    new_op = new OutPt(pt, outrec);
++    new_op = NewPoint(pt, outrec);
+     op_back->prev = new_op;
+     new_op->prev = op_front;
+     new_op->next = op_back;
+@@ -1577,17 +1615,18 @@
+     return new_op;
+   }
+ 
+-  void ClipperBase::CleanCollinear(OutRec* outrec)
++  size_t ClipperBase::CleanCollinear(OutRec* outrec)
+   {
+     outrec = GetRealOutRec(outrec);
+-    if (!outrec || outrec->is_open) return;
++    if (!outrec || outrec->is_open) return 0;
+     if (!IsValidClosedPath(outrec->pts))
+     {
+       DisposeOutPts(outrec);
+-      return;
++      return 0;
+     }
+ 
+     OutPt* startOp = outrec->pts, * op2 = startOp;
++    size_t count = 0;
+     for (; ; )
+     {
+       //NB if preserveCollinear == true, then only remove 180 deg. spikes
+@@ -1610,15 +1649,18 @@
+         if (!IsValidClosedPath(op2))
+         {
+           DisposeOutPts(outrec);
+-          return;
+-        }
++          return 0;
++        }
++        count = 0;
+         startOp = op2;
+         continue;
+       }
++      ++count;
+       op2 = op2->next;
+       if (op2 == startOp) break;
+     }
+     FixSelfIntersects(outrec);
++    return count;
+   }
+ 
+   void ClipperBase::DoSplitOp (OutRec* outrec, OutPt* splitOp)
+@@ -1657,7 +1699,7 @@
+     }
+     else
+     {
+-      OutPt* newOp2 = new OutPt(ip, prevOp->outrec);
++      OutPt* newOp2 = NewPoint(ip, prevOp->outrec);
+       newOp2->prev = prevOp;
+       newOp2->next = nextNextOp;
+       nextNextOp->prev = newOp2;
+@@ -1677,7 +1719,7 @@
+ 
+       splitOp->outrec = newOr;
+       splitOp->next->outrec = newOr;
+-      OutPt* newOp = new OutPt(ip, newOr);
++      OutPt* newOp = NewPoint(ip, newOr);
+       newOp->prev = splitOp->next;
+       newOp->next = splitOp;
+       newOr->pts = newOp;
+@@ -1700,8 +1742,8 @@
+     }
+     else
+     {
+-      delete splitOp->next;
+-      delete splitOp;
++      ReleasePoint(splitOp->next);
++      ReleasePoint(splitOp);
+     }
+   }
+ 
+@@ -1773,7 +1815,7 @@
+ 
+     e.outrec = outrec;
+ 
+-    OutPt* op = new OutPt(pt, outrec);
++    OutPt* op = NewPoint(pt, outrec);
+     outrec->pts = op;
+     return op;
+   }
+@@ -3089,7 +3131,8 @@
+       else
+       {
+         // nb: CleanCollinear can add to outrec_list_
+-        CleanCollinear(outrec);
++        const auto count = CleanCollinear(outrec);
++        if (outrec->pts) path.reserve(count);
+         //closed paths should always return a Positive orientation
+         if (BuildPath64(outrec->pts, reverse_solution_, false, path))
+           solutionClosed.emplace_back(std::move(path));
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.engine.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.engine.h
+@@ -202,7 +202,16 @@
+ 	// ClipperBase -------------------------------------------------------------
+ 
+ 	class ClipperBase {
+-	private:
++    private:
++        static constexpr size_t localPointCount = 128;
++        alignas(OutPt) unsigned char localPoints_[localPointCount * sizeof(OutPt)];
++        size_t usedPoints_ = 0;
++        bool spilledPoints_ = false;
++        OutPt* NewPoint(const Point64& pt, OutRec* owner);
++        void ReleasePoint(OutPt* point);
++        OutPt* DuplicateOp(OutPt* op, bool insert_after);
++        OutPt* DisposeOutPt(OutPt* op);
++        void DisposeOutPts(OutRec* outrec);
+ 		ClipType cliptype_ = ClipType::NoClip;
+ 		FillRule fillrule_ = FillRule::EvenOdd;
+ 		FillRule fillpos = FillRule::Positive;
+@@ -215,6 +224,9 @@
+ 		LocalMinimaList::iterator current_locmin_iter_;
+ 		std::vector<Vertex*> vertex_lists_;
+ 		std::priority_queue<int64_t> scanline_list_;
++        static constexpr unsigned inlineScanlines = 16;
++        int64_t scanlines_[inlineScanlines];
++        unsigned scanlineCount_ = 0;
+ 		IntersectNodeList intersect_nodes_;
+         HorzSegmentList horz_seg_list_;
+ 		std::vector<HorzJoin> horz_join_list_;
+@@ -275,7 +287,7 @@
+ 		bool succeeded_ = true;
+ 		OutRecList outrec_list_; //pointers in case list memory reallocated
+ 		bool ExecuteInternal(ClipType ct, FillRule ft, bool use_polytrees);
+-		void CleanCollinear(OutRec* outrec);
++		size_t CleanCollinear(OutRec* outrec);
+ 		bool CheckBounds(OutRec* outrec);
+ 		bool CheckSplitOwner(OutRec* outrec, OutRecList* splits);
+ 		void RecursiveCheckOwners(OutRec* outrec, PolyPath* polypath);
+--- a/CPP/Clipper2Lib/src/clipper.rectclip.cpp
++++ b/CPP/Clipper2Lib/src/clipper.rectclip.cpp
+@@ -854,22 +854,28 @@
+   {
+     if (!op || op->next == op->prev) return Path64();
+ 
++    size_t count = 1;
+     OutPt2* op2 = op->next;
+     while (op2 && op2 != op)
+     {
+       if (IsCollinear(op2->prev->pt,
+         op2->pt, op2->next->pt))
+       {
++        count = 1;
+         op = op2->prev;
+         op2 = UnlinkOp(op2);
+       }
+       else
++      {
++        ++count;
+         op2 = op2->next;
++      }
+     }
+     op = op2; // needed for op cleanup
+     if (!op2) return Path64();
+ 
+     Path64 result;
++    result.reserve(count);
+     result.emplace_back(op->pt);
+     op2 = op->next;
+     while (op2 != op)
+@@ -878,6 +884,30 @@
+       op2 = op2->next;
+     }
+     return result;
++  }
++
++  // Caller has established that the path crosses or touches the rectangle
++  // and is not completely contained. Preserve this path's clipping order.
++  void RectClip64::AppendCrossingPath(const Path64& path, const Rect64& bounds, Paths64& result)
++  {
++    path_bounds_ = bounds;
++    ExecuteInternal(path);
++    CheckEdges();
++    for (size_t i = 0; i < 4; ++i)
++      TidyEdges(i, edges_[i * 2], edges_[i * 2 + 1]);
++
++    for (OutPt2*& op :  results_)
++    {
++      Path64 tmp = GetPath(op);
++      if (!tmp.empty())
++        result.emplace_back(std::move(tmp));
++    }
++
++    //clean up after every loop
++    ResetPoints();
++    results_.clear();
++    for (OutPt2List &edge : edges_) edge.clear();
++    start_locs_.clear();
+   }
+ 
+   Paths64 RectClip64::Execute(const Paths64& paths)
+@@ -898,23 +928,7 @@
+         continue;
+       }
+ 
+-      ExecuteInternal(path);
+-      CheckEdges();
+-      for (size_t i = 0; i < 4; ++i)
+-        TidyEdges(i, edges_[i * 2], edges_[i * 2 + 1]);
+-
+-      for (OutPt2*& op :  results_)
+-      {
+-        Path64 tmp = GetPath(op);
+-        if (!tmp.empty())
+-          result.emplace_back(std::move(tmp));
+-      }
+-
+-      //clean up after every loop
+-      ResetPoints();
+-      results_.clear();
+-      for (OutPt2List &edge : edges_) edge.clear();
+-      start_locs_.clear();
++      AppendCrossingPath(path, path_bounds_, result);
+     }
+     return result;
+   }
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.rectclip.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.rectclip.h
+@@ -76,6 +76,7 @@
+       rect_(rect),
+       rect_as_path_(rect.AsPath()),
+       rect_mp_(rect.MidPoint()) {}
++    void AppendCrossingPath(const Path64& path, const Rect64& bounds, Paths64& result);
+     Paths64 Execute(const Paths64& paths);
+   };
+ 

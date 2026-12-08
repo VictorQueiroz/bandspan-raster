@@ -8,7 +8,8 @@ const [candidate = 'build/wasm/contour.wasm', output = 'website/benchmark.json',
 const font = fs.readFileSync('website/CrimsonText-Regular.ttf');
 const letters = 'g&RQ8';
 const repeats = 200;
-const rounds = 41;
+const roundsPerSeries = 41;
+const series = 3;
 async function load(file) {
   const wasm = fs.readFileSync(file);
   const wasi = new WASI({version:'preview1'});
@@ -40,32 +41,39 @@ async function load(file) {
     }
     return elapsed*1000/(batches*loops*glyphs.length);
   }
-  return {draws,report:{node:process.version,cpu:os.cpus()[0].model,rounds,drawsPerRound:repeats*letters.length,
+  return {draws,report:{node:process.version,cpu:os.cpus()[0].model,rounds:roundsPerSeries*series,series,roundsPerSeries,drawsPerRound:repeats*letters.length,
     glyphs:letters,font:'Crimson Text Regular',units:'microseconds per draw',
     wasmSha256:createHash('sha256').update(wasm).digest('hex'),measurements:[]}};
 }
 const files = baseline ? [candidate, baseline] : [candidate];
 const engines = await Promise.all(files.map(load));
 const median = values => [...values].sort((a,b)=>a-b)[Math.floor(values.length/2)];
-for(const size of [13,32,64,92]) {
-  const rows=engines.map(()=>({size,samples:[[],[]],firstDraw:[[],[]]}));
-  for(const first of [false,true]) {
-    // Alternate the build order independently of method order within each round.
-    for(let j=-8;j<rounds;j++) {
-      for(const method of [j&1,1-(j&1)]) {
-        for(let i=0;i<engines.length;i++) {
-          const index=(i+((j>>1)&1))%engines.length;
-          const time=engines[index].draws(size,method,first);
-          if(j>=0) rows[index][first?'firstDraw':'samples'][method].push(time);
+const sizes = [13,32,64,92];
+for (const engine of engines) {
+  engine.report.measurements = sizes.map(size => ({size,samples:[[],[]],firstDraw:[[],[]]}));
+}
+for (let pass=0; pass<series; pass++) {
+  for (const size of pass % 2 ? [...sizes].reverse() : sizes) {
+    const rows = engines.map(engine => engine.report.measurements[sizes.indexOf(size)]);
+    for(const first of [false,true]) {
+      // Alternate the build order independently of method order within each round.
+      for(let j=-8;j<roundsPerSeries;j++) {
+        for(const method of [j&1,1-(j&1)]) {
+          for(let i=0;i<engines.length;i++) {
+            const index=(i+((j>>1)&1))%engines.length;
+            const time=engines[index].draws(size,method,first);
+            if(j>=0) rows[index][first?'firstDraw':'samples'][method].push(time);
+          }
         }
       }
     }
   }
-  rows.forEach((row,i)=>{
+}
+for (const engine of engines) {
+  for (const row of engine.report.measurements) {
     [row.bandspan,row.freetype]=row.samples.map(median);
     [row.firstBandspan,row.firstFreetype]=row.firstDraw.map(median);
-    engines[i].report.measurements.push(row);
-  });
+  }
 }
 const report=engines[0].report;
 if(baseline) report.baseline=engines[1].report;

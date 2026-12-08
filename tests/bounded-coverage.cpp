@@ -49,6 +49,32 @@ bool checkUnionOverlap() {
            b[4 * 8 + 1] > 0 && b[4 * 8 + 1] < 255 && a == b;
 }
 
+bool checkCrowdedBand() {
+    constexpr int width = 256, height = 36;
+    const auto add = [](Outline& shape, int i) {
+        const double x = 4 * i + .25, y = i / 128.;
+        shape.move({x, y});
+        shape.line({x + 2.75, y + .75});
+        shape.line({x + 2.5, y + 26.25});
+        shape.line({x, y + 24.5});
+        shape.close();
+    };
+    Outline grouped;
+    for (int i = 0; i < 64; ++i) add(grouped, i);
+    for (const bool maximum : {false, true}) {
+        std::vector<std::uint8_t> actual(width * height);
+        for (std::size_t i = 0; i < actual.size(); ++i)
+            actual[i] = i % 13 < 6 ? 0 : static_cast<std::uint8_t>(i);
+        if (!draw(grouped, actual.data(), width, height, -1, 31, maximum)) return false;
+        // Hash every byte, including partially clipped output on mixed backgrounds.
+        // Both values were captured from the previous scalar renderer.
+        std::uint64_t hash = 14695981039346656037ULL;
+        for (auto pixel : actual) hash = (hash ^ pixel) * 1099511628211ULL;
+        if (hash != (maximum ? 0x7901f4aa59cefef7ULL : 0xf36300c0593409b6ULL)) return false;
+    }
+    return true;
+}
+
 bool checkCrossingOffsets() {
     constexpr int maxSlope = 64, maxStep = 128;
     // At each tick, assign distances newly reached or passed by that tick.
@@ -240,5 +266,5 @@ bool checkWinding() {
 } // namespace
 
 int main() {
-    return checkUnionOverlap() && checkOutlineBounds() && checkCrossingOffsets() && checkWinding() && checkPacking() ? 0 : 1;
+    return checkCrowdedBand() && checkUnionOverlap() && checkOutlineBounds() && checkCrossingOffsets() && checkWinding() && checkPacking() ? 0 : 1;
 }

@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -513,15 +514,18 @@ inline void accumulatePolygons(const Outline &outline, int left, int right, int 
     const auto descending = outline.sortedDescendingQuadratics();
     const auto closingSplits = outline.closingVerticalSplits();
     const bool keepClosure = preserveCollinear && (!joinBandEdges || outline.trackClosingVerticalRuns);
-    Paths64 closedContours;
-    if (keepClosure) closedContours = outline.contours;
-    const auto &clipContours = keepClosure ? closedContours : outline.contours;
     // A contour with no area can still set the origin of the clipping bands.
     // Advance to the first band containing ink so blank rows need no storage.
     int origin = bottom;
     for (const auto &contour : outline.contours)
         origin = std::min(origin, int(contour.front().y >> polygonFraction));
     const int firstBand = bottom - (bottom - origin) % polygonBandHeight;
+    std::vector<Rect64> bounds;
+    if (top - firstBand > polygonBandHeight) {
+        bounds.reserve(outline.contours.size());
+        for (const auto &contour : outline.contours) bounds.push_back(GetBounds(contour));
+    }
+    Path64 repeated;
     // Reuse the signed area buffer across bands, even for outlines larger than the target surface.
     std::vector<int> deltas(std::size_t(stride) * std::min(polygonBandHeight, top - bottom));
     Clipper64 clipper;
@@ -539,32 +543,38 @@ inline void accumulatePolygons(const Outline &outline, int left, int right, int 
             });
         };
         std::vector<std::array<std::int64_t, 2>> clippedVerticalClosures;
-        // A repeated start participates in collinear cleanup only when it is inside the band.
-        for (std::size_t i = 0; i < closedContours.size(); ++i) {
-            auto &contour = closedContours[i];
-            if (contour.size() > outline.contours[i].size()) contour.pop_back();
-            if (!outline.hasClipClosure(i) || contour.size() < 2) continue;
-            const auto start = contour.front(), end = contour.back();
-            // For a subdivided explicit return along the baseline, clipping
-            // keeps the repeated start when the contour exits the band above it.
-            const bool wrapsBaseline = slab.top == 0 && start.y == slab.top && contour.size() >= 5 &&
-                end.y == slab.top && contour[contour.size() - 2].y == slab.top &&
-                contour[1].y > slab.top && contour[1].x != start.x &&
-                std::ranges::any_of(contour, [&](const auto point) { return point.y > slab.bottom; });
-            // Repeating a cap start preserves the wrap used by rectangular
-            // clipping to select its collinear ring head.
-            if ((slab.top < start.y && start.y < slab.bottom) ||
-                (outline.trackClosingVerticalRuns && (start.y == slab.bottom || wrapsBaseline))) {
-                contour.push_back(start);
-            } else if (outline.trackClosingVerticalRuns && contour.size() >= 3 && start.x == end.x) {
-                if (start.y < slab.top && slab.top < end.y)
-                    clippedVerticalClosures.push_back({start.x, slab.top});
-                else if (end.y < slab.bottom && slab.bottom < start.y)
-                    clippedVerticalClosures.push_back({start.x, slab.bottom});
+        Paths64 clipped;
+        std::optional<RectClip64> rectangleClipper;
+        for (std::size_t i = 0; i < outline.contours.size(); ++i) {
+            const auto &contour = outline.contours[i];
+            const auto box = bounds.empty() ? GetBounds(contour) : bounds[i];
+            if (!slab.Intersects(box)) continue;
+            const Path64* path = &contour;
+            if (keepClosure && outline.hasClipClosure(i) && contour.size() >= 2) {
+                const auto start = contour.front(), end = contour.back();
+                const bool wrapsBaseline = slab.top == 0 && start.y == slab.top && contour.size() >= 5 &&
+                    end.y == slab.top && contour[contour.size() - 2].y == slab.top &&
+                    contour[1].y > slab.top && contour[1].x != start.x && box.bottom > slab.bottom;
+                if ((slab.top < start.y && start.y < slab.bottom) ||
+                    (outline.trackClosingVerticalRuns && (start.y == slab.bottom || wrapsBaseline))) {
+                    repeated.assign(contour.begin(), contour.end());
+                    repeated.push_back(start);
+                    path = &repeated;
+                } else if (outline.trackClosingVerticalRuns && contour.size() >= 3 && start.x == end.x) {
+                    if (start.y < slab.top && slab.top < end.y)
+                        clippedVerticalClosures.push_back({start.x, slab.top});
+                    else if (end.y < slab.bottom && slab.bottom < start.y)
+                        clippedVerticalClosures.push_back({start.x, slab.bottom});
+                }
+            }
+            if (path->size() < 3) continue;
+            if (slab.Contains(box)) clipped.push_back(*path);
+            else {
+                if (!rectangleClipper) rectangleClipper.emplace(slab);
+                rectangleClipper->AppendCrossingPath(*path, box, clipped);
             }
         }
         if (band != firstBand) clipper.Clear();
-        auto clipped = RectClip(slab, clipContours);
         if (outline.trackClosingVerticalRuns) {
             for (auto &ring : clipped)
                 simplifyClippedObliqueHead(ring, slab, outline.contours,
@@ -760,18 +770,37 @@ inline bool draw(const Outline &outline, std::uint8_t *target, int width, int he
     const int firstColumn = std::max(0, -anchor - left);
     const int lastColumn = std::min(right - left, width - anchor - left);
     const auto writeBand = [&](const int *deltas, int firstRow, int bandEnd) {
+        if (firstColumn >= lastColumn) return;
         for (int row = std::max(firstRow, baseline - height); row < std::min(bandEnd, baseline); ++row) {
             const auto *delta = deltas + (row - firstRow) * stride;
             auto *line = target + (baseline - 1 - row) * width;
             int windingArea = 0;
-            for (int col = 0; col < lastColumn; ++col) {
+            int col = 0;
+            for (; col < firstColumn; ++col)
                 windingArea += delta[col];
-                if (col < firstColumn)
-                    continue;
-                const int alpha = std::min(255, std::abs(windingArea) >> 4);
-                auto &pixel = line[anchor + left + col];
-                if (capture) capture->alpha[(top - 1 - row) * capture->width + col] = alpha;
-                pixel = blendCoverage(alpha, pixel, combineGlyphMasks);
+            auto* out = line + (anchor + left + col);
+            auto* saved = capture ? capture->alpha.data() + (top - 1 - row) * capture->width + col : nullptr;
+            const auto coverage = [&](int change) {
+                windingArea += change;
+                return std::uint8_t(std::min(255, std::abs(windingArea) >> 4));
+            };
+            for (; col + 4 <= lastColumn; col += 4, out += 4) {
+                std::array<std::uint8_t, 4> ink;
+                for (int i = 0; i < 4; ++i) ink[i] = coverage(delta[col + i]);
+                if (saved) {
+                    std::memcpy(saved, ink.data(), 4);
+                    saved += 4;
+                }
+                std::uint32_t background;
+                std::memcpy(&background, out, sizeof(background));
+                if (!background) std::memcpy(out, ink.data(), 4);
+                else for (int i = 0; i < 4; ++i)
+                    out[i] = blendCoverage(ink[i], out[i], combineGlyphMasks);
+            }
+            for (; col < lastColumn; ++col, ++out) {
+                const auto alpha = coverage(delta[col]);
+                if (saved) *saved++ = alpha;
+                *out = blendCoverage(alpha, *out, combineGlyphMasks);
             }
         }
     };

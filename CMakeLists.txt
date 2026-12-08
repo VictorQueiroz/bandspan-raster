@@ -10,6 +10,7 @@ FetchContent_Declare(polygon_source
     ${CMAKE_CURRENT_SOURCE_DIR}/renderer/sweep-nodes.patch
   COMMAND ${GIT_EXECUTABLE} apply ${CMAKE_CURRENT_SOURCE_DIR}/renderer/band-sweep.patch
   COMMAND ${GIT_EXECUTABLE} apply ${CMAKE_CURRENT_SOURCE_DIR}/renderer/band-storage.patch
+  COMMAND ${GIT_EXECUTABLE} apply ${CMAKE_CURRENT_SOURCE_DIR}/renderer/scan-events.patch
   SOURCE_SUBDIR CPP/Clipper2Lib)
 FetchContent_MakeAvailable(polygon_source)
 set(polygon_dir ${polygon_source_SOURCE_DIR}/CPP/Clipper2Lib)
