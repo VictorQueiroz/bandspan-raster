@@ -31,10 +31,14 @@ onmessage = async ({data: {glyph, size, revision}}) => {
     const id = api.glyph_for(glyph.codePointAt(0));
     const side = Math.ceil(size * 1.15);
     const pen = (side - size * api.advance_em()) / 2;
-    const ptr = api.begin_canvas(side, side);
-    if (!ptr || !api.draw_glyph(id, size, pen, side * 0.72, 0)) throw Error('Glyph unavailable');
-    const alpha = new Uint8Array(api.memory.buffer, ptr, side * side).slice();
-    postMessage({revision, side, alpha}, [alpha.buffer]);
+    function draw(method) {
+      const ptr = api.begin_canvas(side, side);
+      if (!ptr || !api.draw_glyph(id, size, pen, side * 0.72, method)) throw Error('Glyph unavailable');
+      return new Uint8Array(api.memory.buffer, ptr, side * side).slice();
+    }
+    const bandspan = draw(0);
+    const freetype = draw(1);
+    postMessage({revision, side, bandspan, freetype}, [bandspan.buffer, freetype.buffer]);
   } catch {
     postMessage({revision, error: 'Could not render this specimen.'});
   }

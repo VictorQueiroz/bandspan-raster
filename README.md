@@ -40,3 +40,5 @@ The resulting `build/wasm/contour.wasm` is a WASI reactor. The [export definitio
 Parts of the font adapter use the FreeType Project. Polygon clipping uses Clipper2, and SVG parsing uses NanoSVG. The optional comparison module uses msdfgen and stb. Distribution notices are in [licenses](licenses/).
 
 Build the website from the compiled reactor with `tools/build-website.sh` and serve `build/website/` over HTTP. The bundled Crimson Text specimen is distributed under the license in `website/FONT-LICENSE.txt`.
+
+The specimen compares both draw paths at the same glyph origin and size. Its highlighted view marks every unequal 8-bit coverage value, including a one-level difference. The reference uses FreeType normal grayscale rendering with hinting disabled. Run `node tools/benchmark-site.mjs` before rebuilding the website to refresh the measured draw timings.
