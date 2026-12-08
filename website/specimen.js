@@ -58,13 +58,13 @@ async function loadBenchmarks() {
   const report = await response.json();
   for (const row of report.measurements) {
     const tr = document.querySelector('#timings').insertRow();
-    for (const text of [row.size + ' px', row.bandspan.toFixed(2), row.freetype.toFixed(2)]) {
+    for (const text of [row.size + ' px', row.firstBandspan.toFixed(2), row.firstFreetype.toFixed(2), row.bandspan.toFixed(2), row.freetype.toFixed(2)]) {
       tr.insertCell().textContent = text;
     }
   }
   document.querySelector('#protocol').textContent = report.cpu + ' · Node ' + report.node +
     ' · ' + report.font + ' · ' + report.glyphs + '. Each warmed-up WebAssembly renderer ran ' +
     report.rounds + ' alternating-order batches of ' + report.drawsPerRound +
-    ' draws per size. Font loading and presentation are excluded.';
+    ' repeated draws per size. First-draw batches used 20 fresh faces and five distinct glyphs per face. Font loading and presentation are excluded.';
 }
 loadBenchmarks().catch(() => { document.querySelector('#protocol').textContent = 'Benchmark data could not be loaded.'; });
