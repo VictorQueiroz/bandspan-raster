@@ -1,0 +1,129 @@
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.engine.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.engine.h
+@@ -252,7 +252,13 @@
+ 		inline void UpdateEdgeIntoAEL(Active *e);
+ 		void IntersectEdges(Active &e1, Active &e2, const Point64& pt);
+ 		inline void DeleteFromAEL(Active &e);
+-		inline bool PrepareIntersectionSort(const int64_t top_y);
++		struct ScanbeamEnds {
++          Active* first = nullptr;
++          bool multiple = false;
++          int64_t highestSurvivor = std::numeric_limits<int64_t>::min();
++        };
++        inline bool ProjectScanbeam(int64_t y, ScanbeamEnds* ends);
++        inline void AdvanceIntermediate(Active& edge);
+ 		bool DoIntersections(const int64_t top_y);
+ 		void AddNewIntersectNode(Active &e1, Active &e2, const int64_t top_y);
+ 		bool BuildIntersectList(const int64_t top_y);
+--- a/CPP/Clipper2Lib/src/clipper.engine.cpp
++++ b/CPP/Clipper2Lib/src/clipper.engine.cpp
+@@ -2267,27 +2267,27 @@
+   }
+ 
+ 
+-  inline bool ClipperBase::PrepareIntersectionSort(const int64_t top_y)
++  inline bool ClipperBase::ProjectScanbeam(int64_t top_y, ScanbeamEnds* ends)
+   {
+     int64_t previous = std::numeric_limits<int64_t>::min();
+     bool ordered = true;
+     for (Active* e = actives_; e; e = e->next_in_ael)
+     {
+-      e->curr_x = TopX(*e, top_y);
++      if (ends && e->top.y == top_y)
++      {
++        ends->multiple |= ends->first != nullptr;
++        ends->first = e;
++        e->curr_x = e->top.x;
++      }
++      else
++      {
++        if (ends) ends->highestSurvivor = std::max(ends->highestSurvivor, e->top.y);
++        e->curr_x = TopX(*e, top_y);
++      }
+       ordered &= previous <= e->curr_x;
+       previous = e->curr_x;
+     }
+-    // Only strict inversions create intersection nodes. Leave the sorting
+-    // links untouched when the projected active edges are already in order.
+-    if (ordered) return false;
+-    sel_ = actives_;
+-    for (Active* e = actives_; e; e = e->next_in_ael)
+-    {
+-      e->prev_in_sel = e->prev_in_ael;
+-      e->next_in_sel = e->next_in_ael;
+-      e->jump = e->next_in_sel;
+-    }
+-    return true;
++    return ordered;
+   }
+ 
+   bool ClipperBase::ExecuteInternal(ClipType ct, FillRule fillrule, bool use_polytrees)
+@@ -2311,8 +2311,21 @@
+       }
+       bot_y_ = y;  // bot_y_ == bottom of scanbeam
+       if (!PopScanline(y)) break;  // y new top of scanbeam
+-      const bool projected = actives_ && actives_->next_in_ael && !DoIntersections(y);
+-      DoTopOfScanbeam(y, projected);
++      ScanbeamEnds ends;
++      bool projected = actives_ && actives_->next_in_ael;
++      if (projected && !ProjectScanbeam(y, scanActiveTops_ ? &ends : nullptr))
++        projected = !DoIntersections(y);
++
++      // All neighbors must have their projected x before a join is tested.
++      // An ordered closed sweep with at most one intermediate vertex can
++      // consume that vertex and the next surviving height directly.
++      if (scanActiveTops_ && projected && !ends.multiple && (!ends.first || !IsMaxima(*ends.first)))
++      {
++        sel_ = nullptr;
++        nextActiveTop_ = std::max(nextActiveTop_, ends.highestSurvivor);
++        if (ends.first) AdvanceIntermediate(*ends.first);
++      }
++      else DoTopOfScanbeam(y, projected);
+       while (PopHorz(e)) DoHorizontal(*e);
+     }
+     if (succeeded_) ProcessHorzJoins();
+@@ -2559,7 +2572,13 @@
+ 
+     //Calculate edge positions at the top of the current scanbeam, and from this
+     //we will determine the intersections required to reach these new positions.
+-    if (!PrepareIntersectionSort(top_y)) return false;
++    sel_ = actives_;
++    for (Active* e = actives_; e; e = e->next_in_ael)
++    {
++      e->prev_in_sel = e->prev_in_ael;
++      e->next_in_sel = e->next_in_ael;
++      e->jump = e->next_in_sel;
++    }
+     //Find all edge intersections in the current scanbeam using a stable merge
+     //sort that ensures only adjacent edges are intersecting. Intersect info is
+     //stored in FIntersectList ready to be processed in ProcessIntersectList.
+@@ -2871,6 +2890,13 @@
+     UpdateEdgeIntoAEL(&horz); // end of an intermediate horiz.
+   }
+ 
++  inline void ClipperBase::AdvanceIntermediate(Active& edge)
++  {
++    if (IsHotEdge(edge)) AddOutPt(edge, edge.top);
++    UpdateEdgeIntoAEL(&edge);
++    if (IsHorizontal(edge)) PushHorz(edge);
++  }
++
+   void ClipperBase::DoTopOfScanbeam(const int64_t y, bool projected)
+   {
+     sel_ = nullptr;  // sel_ is reused to flag horizontals (see PushHorz below)
+@@ -2887,14 +2913,7 @@
+           e = DoMaxima(*e);  // TOP OF BOUND (MAXIMA)
+           continue;
+         }
+-        else
+-        {
+-          //INTERMEDIATE VERTEX ...
+-          if (IsHotEdge(*e)) AddOutPt(*e, e->top);
+-          UpdateEdgeIntoAEL(e);
+-          if (IsHorizontal(*e))
+-            PushHorz(*e);  // horizontals are processed later
+-        }
++        else AdvanceIntermediate(*e);
+       }
+       else
+       {

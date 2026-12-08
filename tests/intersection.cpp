@@ -105,6 +105,24 @@ static bool checkNeighborJoins() {
     return true;
 }
 
+// A single intermediate vertex advances between shared heights. The
+// diagonal then crosses the vertical bound twice and splits the output.
+static bool checkProjectedScanbeam() {
+    using namespace Clipper2Lib;
+    const Paths64 input{
+        {{0,0}, {7,3}, {4,5}, {12,8}, {7,11}, {0,14}, {9,14}, {9,0}},
+        {{15,4}, {25,4}, {23,11}, {17,11}}
+    };
+    Clipper64 clip;
+    clip.AddSubject(input);
+    Paths64 output;
+    const Paths64 expected{
+        {{9,14}, {0,14}, {7,11}, {9,9}}, {{23,11}, {17,11}, {15,4}, {25,4}},
+        {{12,8}, {9,9}, {9,6}}, {{9,0}, {9,6}, {4,5}, {7,3}, {0,0}}
+    };
+    return clip.Execute(ClipType::Union, FillRule::NonZero, output) && output == expected;
+}
+
 int main() {
     using Clipper2Lib::Point64;
     using Clipper2Lib::SegmentsIntersect;
@@ -124,6 +142,10 @@ int main() {
         !SegmentsIntersect(bottom, top, start, Point64{-4, -4}, true) ||
         !SegmentsIntersect(bottom, top, start, Point64{-4, 4})) {
         std::fputs("The predicate changed an exact endpoint or crossing.\n", stderr);
+        return EXIT_FAILURE;
+    }
+    if (!checkProjectedScanbeam()) {
+        std::fputs("Projected scanbeam changed a crossing or a simultaneous edge event.\n", stderr);
         return EXIT_FAILURE;
     }
     if (!checkNeighborJoins()) {
