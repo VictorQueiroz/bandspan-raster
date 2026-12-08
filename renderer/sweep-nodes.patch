@@ -1,0 +1,84 @@
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.engine.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.engine.h
+@@ -53,6 +53,10 @@
+ 	};
+ 
+ 	struct OutPt {
++#if defined(__wasm__) && !defined(__wasm_atomics__)
++        static void* operator new(size_t size);
++        static void operator delete(void* ptr) noexcept;
++#endif
+ 		Point64 pt;
+ 		OutPt*	next = nullptr;
+ 		OutPt*	prev = nullptr;
+@@ -77,6 +81,10 @@
+ 	//OutRec: contains a path in the clipping solution. Edges in the AEL will
+ 	//have OutRec pointers assigned when they form part of the clipping solution.
+ 	struct OutRec {
++#if defined(__wasm__) && !defined(__wasm_atomics__)
++        static void* operator new(size_t size);
++        static void operator delete(void* ptr) noexcept;
++#endif
+ 		size_t idx = 0;
+ 		OutRec* owner = nullptr;
+ 		Active* front_edge = nullptr;
+@@ -102,6 +110,10 @@
+ 	///////////////////////////////////////////////////////////////////
+ 
+ 	struct Active {
++#if defined(__wasm__) && !defined(__wasm_atomics__)
++        static void* operator new(size_t size);
++        static void operator delete(void* ptr) noexcept;
++#endif
+ 		Point64 bot;
+ 		Point64 top;
+ 		int64_t curr_x = 0;		//current (updated at every new scanline)
+--- a/CPP/Clipper2Lib/src/clipper.engine.cpp
++++ b/CPP/Clipper2Lib/src/clipper.engine.cpp
+@@ -22,6 +22,46 @@
+ #endif
+ 
+ namespace Clipper2Lib {
++#if defined(__wasm__) && !defined(__wasm_atomics__)
++// Recycle transient sweep nodes inside a single-threaded WASM instance.
++// An exhausted pool delegates to the regular allocator. Object constructors
++// and destructors still run on every allocation and release.
++namespace {
++template<class T, size_t Count> struct SweepNodePool {
++    alignas(T) unsigned char storage[sizeof(T) * Count];
++    size_t available[Count];
++    size_t freeCount = 0;
++    size_t used = 0;
++
++    void* allocate(size_t size) {
++        if (size == sizeof(T)) {
++            if (freeCount) return storage + sizeof(T) * available[--freeCount];
++            if (used < Count) return storage + sizeof(T) * used++;
++        }
++        return ::operator new(size);
++    }
++    void release(void* ptr) {
++        const auto address = reinterpret_cast<uintptr_t>(ptr);
++        const auto base = reinterpret_cast<uintptr_t>(storage);
++        if (address >= base && address - base < sizeof(storage)) {
++            available[freeCount++] = (address - base) / sizeof(T);
++        } else {
++            ::operator delete(ptr);
++        }
++    }
++};
++SweepNodePool<OutPt, 256> poolOutPt;
++SweepNodePool<Active, 32> poolActive;
++SweepNodePool<OutRec, 32> poolOutRec;
++}
++void* OutPt::operator new(size_t size) { return poolOutPt.allocate(size); }
++void OutPt::operator delete(void* ptr) noexcept { poolOutPt.release(ptr); }
++void* Active::operator new(size_t size) { return poolActive.allocate(size); }
++void Active::operator delete(void* ptr) noexcept { poolActive.release(ptr); }
++void* OutRec::operator new(size_t size) { return poolOutRec.allocate(size); }
++void OutRec::operator delete(void* ptr) noexcept { poolOutRec.release(ptr); }
++#endif
++
+ 
+   static const Rect64 invalid_rect = Rect64(false);
+ 

@@ -261,6 +261,11 @@ inline std::int64_t fixedSlope(std::int64_t numerator, std::int64_t denominator)
     constexpr std::uint64_t limit = std::uint64_t{1} << 31;
     const auto value = std::uint64_t(std::abs(numerator));
     const auto divisor = std::uint64_t(std::abs(denominator));
+    // Most edges fit a single scaled division. Preserve the out-of-range sentinel.
+    if (value <= std::numeric_limits<std::uint64_t>::max() / grid) {
+        const auto scaled = std::min(limit, value * grid / divisor);
+        return ((numerator < 0) != (denominator < 0)) ? -std::int64_t(scaled) : std::int64_t(scaled);
+    }
     const auto whole = value / divisor;
     const bool negative = (numerator < 0) != (denominator < 0);
     if (whole >= limit / grid)
@@ -480,6 +485,8 @@ inline void accumulatePolygons(const Outline &outline, int left, int right, int 
     const int firstBand = bottom - (bottom - origin) % polygonBandHeight;
     // Reuse the signed area buffer across bands, even for outlines larger than the target surface.
     std::vector<int> deltas(std::size_t(stride) * std::min(polygonBandHeight, top - bottom));
+    Clipper64 clipper;
+    clipper.PreserveCollinear(preserveCollinear);
     for (int band = firstBand; band < top; band += polygonBandHeight) {
         const int firstRow = std::max(bottom, band);
         const int bandEnd = std::min(top, band + polygonBandHeight);
@@ -517,8 +524,7 @@ inline void accumulatePolygons(const Outline &outline, int left, int right, int 
                     clippedVerticalClosures.push_back({start.x, slab.bottom});
             }
         }
-        Clipper64 clipper;
-        clipper.PreserveCollinear(preserveCollinear);
+        if (band != firstBand) clipper.Clear();
         auto clipped = RectClip(slab, clipContours);
         if (outline.trackClosingVerticalRuns) {
             for (auto &ring : clipped)
@@ -708,8 +714,8 @@ inline bool draw(const Outline &outline, std::uint8_t *target, int width, int he
     const int left = int(std::floor(x0)), right = int(std::ceil(x1));
     const int bottom = int(std::floor(y0)), top = int(std::ceil(y1));
     // Capture the uncomposited mask only when the entire glyph is visible.
-    // One slot retains at most 4 KiB, independent of the target surface.
-    if (capture && right > left && top > bottom && (right - left) * (top - bottom) <= 4096 &&
+    // One slot retains at most 16 KiB, independent of the target surface.
+    if (capture && right > left && top > bottom && (right - left) * (top - bottom) <= 16384 &&
         anchor + left >= 0 && anchor + right <= width && baseline - top >= 0 && baseline - bottom <= height) {
         capture->left = left;
         capture->top = top;
