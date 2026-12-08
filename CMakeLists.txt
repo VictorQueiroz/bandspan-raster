@@ -95,7 +95,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
   target_compile_options(freetype PRIVATE -mllvm -wasm-enable-sjlj)
   target_compile_definitions(freetype PRIVATE FT_CONFIG_OPTION_DISABLE_STREAM_SUPPORT)
   target_compile_options(contour_font_adapter PRIVATE -mllvm -wasm-enable-sjlj -fno-exceptions -fno-rtti)
-  add_executable(contour renderer/reactor.cpp)
+  add_executable(contour renderer/reactor.cpp renderer/wasm-allocator.cpp)
   target_link_libraries(contour PRIVATE contour_font_adapter setjmp)
   target_compile_options(contour PRIVATE -mllvm -wasm-enable-sjlj -fno-exceptions -fno-rtti)
   target_link_options(contour PRIVATE -mexec-model=reactor -Wl,--export-memory

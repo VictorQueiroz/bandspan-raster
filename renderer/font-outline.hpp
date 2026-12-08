@@ -53,12 +53,12 @@ inline bool decompose(Outline &outline, FT_Outline &source, const OutlinePlaceme
         [](const FT_Vector *control, const FT_Vector *to, void *arg) {
             auto &c = *static_cast<Context *>(arg);
             c.outline.quad(c.point(*control), c.point(*to));
-            return int(c.outline.edges.size() > 65536);
+            return int(c.outline.edgeCount() > 65536);
         },
         [](const FT_Vector *first, const FT_Vector *second, const FT_Vector *to, void *arg) {
             auto &c = *static_cast<Context *>(arg);
             c.outline.cubic(c.point(*first), c.point(*second), c.point(*to));
-            return int(c.outline.edges.size() > 65536);
+            return int(c.outline.edgeCount() > 65536);
         },
         shift, 0,
     };

@@ -43,3 +43,20 @@ For rectangular clipping, both endpoints sometimes project strictly inside a hor
 Output-ring cleanup can also avoid emulated wide products when the four factors share a 32-bit shift. For a strict segment intersection on this grid, coordinates of magnitude at most 2^57 reduce to at most 2^25. Differences, products and determinants fit exactly in both binary64 and signed 64-bit arithmetic after removing the common scale. Inclusive tests, fractional intersections and larger coordinates retain the existing predicate.
 
 The byte replay covered 52,080 masks and 1,191,626,304 coverage bytes. A separate differential check used [2,048 deterministic polygon sets](../tools/emit-band-polygons.cpp), including crossings, ties, near-boundary coordinates and off-grid inputs. It compared the ordered vertices returned by rectangular clipping and by union with collinear preservation both enabled and disabled. Both builds emitted the same 2,418,240 bytes. The intersection regression also compared 20,480 generated strict predicates with the fused reference formula.
+
+## Where FreeType saves time on a first draw
+
+The stage trace used the production renderer at `2f55ded`. Each size and renderer ran for 100 warm-up faces followed by 700 measured faces, drawing the same five distinct glyphs per face. The table shows mean elapsed microseconds per glyph between instrumentation callbacks. Bandspan scan includes band clipping, polygon union, coverage accumulation and writing the mask. FreeType render times the normal grayscale renderer. Copy includes placing its bitmap on the destination surface. Face opening is outside the timers.
+
+| Size | Bandspan prepare | Bandspan scan | FreeType load | FreeType render | FreeType copy |
+|---|---:|---:|---:|---:|---:|
+| 13 px | 3.84 | 7.16 | 0.78 | 1.08 | 0.11 |
+| 32 px | 2.97 | 10.38 | 0.73 | 1.82 | 0.33 |
+| 64 px | 3.58 | 18.06 | 0.73 | 2.96 | 1.06 |
+| 92 px | 3.81 | 24.01 | 0.73 | 3.98 | 2.11 |
+
+FreeType's grayscale renderer integrates coverage into cells. Bandspan builds and clips polygon rings, resolves nonzero winding, then integrates the resulting directed edges. Dropping union and reversing the clipped rings passed the five-letter slider check, but the full-font replay caught a changed mask for Crimson Text glyph 21 at 13 px, at origin (4.583333333333333, 13.375). That experiment establishes why agreement on the benchmark letters alone is insufficient to qualify a faster path.
+
+The released optimization removes temporary storage from two places. The single-threaded WebAssembly reactor recycles C++ allocations up to 8 KiB in ten size classes, with 160 KiB of reserved linear memory per instance. Exhausted classes and large allocations use the system allocator. The grayscale font path counts nonhorizontal edges and extends the ink bounds during subdivision. This avoids storing and rereading a second edge list. Color filling retains its directed edges. TrueType contours reserve space from their decoded point counts. The synthetic bounds test covers horizontal-only geometry, fractional coordinates, curves and contour closure.
+
+The [paired measurements](../website/benchmark.json) contain all four sizes, individual samples and both binary hashes. These uninstrumented medians are the release numbers.

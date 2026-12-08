@@ -63,10 +63,21 @@ public:
     std::vector<Edge> edges;
     Clipper2Lib::Paths64 contours;
 
+    Outline() = default;
+    explicit Outline(bool storeEdges) : storeEdges(storeEdges) {}
+    std::size_t edgeCount() const { return storeEdges ? edges.size() : countedEdges; }
+    std::array<double, 4> bounds() const {
+        if (!storeEdges) return accumulatedBounds;
+        auto result = emptyBounds();
+        for (const auto &edge : edges) extend(result, edge.from, edge.to);
+        return result;
+    }
+
     void move(Point next) {
         close();
         first = current = next;
-        contours.push_back({polygonPoint(vertex(next))});
+        snapped = vertex(next);
+        contours.push_back({polygonPoint(snapped)});
         contourOpen = true;
     }
 
@@ -136,7 +147,20 @@ public:
     }
 
 private:
-    Point first{}, current{};
+    static std::array<double, 4> emptyBounds() {
+        constexpr double inf = std::numeric_limits<double>::infinity();
+        return {inf, -inf, inf, -inf};
+    }
+    static void extend(std::array<double, 4> &bounds, Point from, Point to) {
+        bounds[0] = std::min({bounds[0], from.x, to.x});
+        bounds[1] = std::max({bounds[1], from.x, to.x});
+        bounds[2] = std::min({bounds[2], from.y, to.y});
+        bounds[3] = std::max({bounds[3], from.y, to.y});
+    }
+    bool storeEdges = true;
+    std::size_t countedEdges{};
+    std::array<double, 4> accumulatedBounds = emptyBounds();
+    Point first{}, current{}, snapped{};
     bool contourOpen{};
     bool implicitReturn{};
     std::vector<bool> clipClosures;
@@ -149,9 +173,16 @@ private:
     }
 
     void appendLine(Point next) {
-        const auto from = vertex(current), to = vertex(next);
-        if (from.y != to.y)
-            edges.push_back({from, to});
+        const auto from = storeEdges ? vertex(current) : snapped;
+        const auto to = vertex(next);
+        snapped = to;
+        if (from.y != to.y) {
+            if (storeEdges) edges.push_back({from, to});
+            else {
+                ++countedEdges;
+                extend(accumulatedBounds, from, to);
+            }
+        }
         const auto point = polygonPoint(to);
         if (contours.back().back() != point)
             contours.back().push_back(point);
@@ -699,16 +730,8 @@ struct GlyphMask {
 inline bool draw(const Outline &outline, std::uint8_t *target, int width, int height, int anchor,
                  int baseline, bool combineGlyphMasks, bool preserveCollinear = true, bool joinBandEdges = false,
                  GlyphMask *capture = nullptr) {
-    if (outline.edges.empty())
-        return true;
-    double x0 = outline.edges.front().from.x, x1 = x0;
-    double y0 = outline.edges.front().from.y, y1 = y0;
-    for (const auto &edge : outline.edges) {
-        x0 = std::min({x0, edge.from.x, edge.to.x});
-        x1 = std::max({x1, edge.from.x, edge.to.x});
-        y0 = std::min({y0, edge.from.y, edge.to.y});
-        y1 = std::max({y1, edge.from.y, edge.to.y});
-    }
+    if (!outline.edgeCount()) return true;
+    const auto [x0, x1, y0, y1] = outline.bounds();
     if (x0 < -maxOutlineX || x1 > maxOutlineX || y0 < -maxOutlineY || y1 > maxOutlineY)
         return false;
     const int left = int(std::floor(x0)), right = int(std::ceil(x1));

@@ -389,7 +389,7 @@ struct Cff2Outline::CharString {
         if (depth > 10) return false;
         Reader reader{bytes};
         while (reader.remaining()) {
-            if (!budget-- || outline.edges.size() > 65536) return false;
+            if (!budget-- || outline.edgeCount() > 65536) return false;
             const auto code = bytes[reader.offset++];
             if (code >= 32 || code == 28) {
                 double value;

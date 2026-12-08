@@ -707,6 +707,7 @@ bool TrueTypeOutline::prepare(Outline &outline, unsigned glyph, const OutlinePla
         return Point{float((x - decoder.rootOrigin) * scale + placement.phaseX),
                      float(placement.hint.apply(y * scale + placement.phaseY))};
     };
+    outline.contours.reserve(outline.contours.size() + source.contours.size());
     const auto map = [&](GridPoint point) { return mapCoordinates(point.x, point.y); };
     unsigned first = 0;
     for (const auto &contour : source.contours) {
@@ -724,6 +725,7 @@ bool TrueTypeOutline::prepare(Outline &outline, unsigned glyph, const OutlinePla
             GridPoint{(front.x + back.x) / 2, (front.y + back.y) / 2, true};
 
         outline.move(map(start));
+        outline.contours.back().reserve(contour.end - first + 2);
         for (; next < end; ++next) {
             const auto p = source.points[next];
             if (p.onCurve) {
@@ -749,7 +751,7 @@ bool TrueTypeOutline::prepare(Outline &outline, unsigned glyph, const OutlinePla
                     outline.quad(map(p), midpoint);
                 }
             }
-            if (outline.edges.size() > maxPoints) return false;
+            if (outline.edgeCount() > maxPoints) return false;
         }
         first = contour.end + 1;
     }

@@ -322,7 +322,7 @@ bool Font::draw(Surface surface, std::uint32_t glyphId, double pixels, double x,
         }
         const auto vertices = state->options.collinearVertices;
         const auto makeOutline = [&] {
-            detail::Outline outline;
+            detail::Outline outline(/*storeEdges=*/false);
             outline.trackClosingVerticalRuns = vertices == CollinearVertices::TrackClosingVerticalRuns;
             outline.trackVerticalRuns = outline.trackClosingVerticalRuns || vertices == CollinearVertices::TrackVerticalRuns;
             outline.trackVerticalQuadratics = outline.trackVerticalRuns || vertices == CollinearVertices::JoinQuadraticBandEdges;

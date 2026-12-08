@@ -15,6 +15,20 @@ constexpr int subpixels = 4096;
 constexpr int byteMax = 255;
 static_assert(grid == subpixels);
 
+bool checkOutlineBounds() {
+    Outline full, compact(false);
+    for (auto* outline : {&full, &compact}) {
+        outline->move({-75, -21});
+        outline->line({80, -21});
+        outline->move({-3.0002, 2.125});
+        outline->quad({1.5, 22.375}, {8.75, 12});
+        outline->cubic({11, -1}, {18, 3}, {5.25, 13});
+        outline->close();
+    }
+    return compact.edges.empty() && compact.edgeCount() == full.edges.size() &&
+           compact.bounds() == full.bounds() && compact.contours == full.contours;
+}
+
 bool checkCrossingOffsets() {
     constexpr int maxSlope = 64, maxStep = 128;
     // At each tick, assign distances newly reached or passed by that tick.
@@ -206,5 +220,5 @@ bool checkWinding() {
 } // namespace
 
 int main() {
-    return checkCrossingOffsets() && checkWinding() && checkPacking() ? 0 : 1;
+    return checkOutlineBounds() && checkCrossingOffsets() && checkWinding() && checkPacking() ? 0 : 1;
 }

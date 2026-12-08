@@ -96,13 +96,13 @@ inline bool decomposeCffWinding(Outline &outline, FT_Outline &source, const Outl
                 if (segment.curve == WindingCurve::Cubic)
                     std::swap(segment.control, segment.secondControl);
                 emit(segment);
-                if (outline.edges.size() > 65536) return false;
+                if (outline.edgeCount() > 65536) return false;
             }
         } else {
             outline.move(position(path.segments.front().start));
             for (const auto &segment : path.segments) {
                 emit(segment);
-                if (outline.edges.size() > 65536) return false;
+                if (outline.edgeCount() > 65536) return false;
             }
         }
     }
