@@ -1,6 +1,6 @@
 # First and repeated glyph draws
 
-The comparison runs the same five Crimson Text glyphs through each WASM build. The original comparison binary is identified by the baseline SHA-256 in the [raw benchmark samples](../website/benchmark.json). The benchmark alternates both build order and renderer order within each size. Timings include clearing the destination and drawing. A first-draw batch reopens the face before drawing five distinct glyphs. Font loading, character lookup and presentation are outside the measured interval. The host also ran other workloads, so use the paired results when comparing builds.
+The comparison runs the same five Crimson Text glyphs through each WASM build. The original comparison binary is identified by the baseline SHA-256 in the [first optimization measurements](https://github.com/VictorQueiroz/bandspan-raster/blob/dd1fca7879185e047b85bc9bef3ca8d6021c26ab/website/benchmark.json). The benchmark alternates both build order and renderer order within each size. Timings include clearing the destination and drawing. A first-draw batch reopens the face before drawing five distinct glyphs. Font loading, character lookup and presentation are outside the measured interval. The host also ran other workloads, so use the paired results when comparing builds.
 
 ## First draw
 
@@ -24,3 +24,22 @@ node tools/benchmark-site.mjs build/wasm/contour.wasm website/benchmark.json bas
 ```
 
 The pixel checker accepts a third argument for a different TTF or OTF font. The benchmark JSON includes both hashes, all samples, runtime and CPU.
+
+## Tracing the remaining polygon work
+
+The next trace used the production binary from commit `dd1fca7` as the timing and pixel baseline. A separate instrumented build timed entry and exit of four Clipper2 functions. Five fresh glyph draws per pass were repeated for 180 measured passes per size after 20 warm-up passes. These percentages describe the old first-draw path and include probe overhead. The uninstrumented before/after benchmark uses its own alternating-build protocol.
+
+| Size | Add subject paths | Execute union sweep | Build output rings | Rectangular clipping |
+|---|---:|---:|---:|---:|
+| 13 px | 4.3% | 31.7% | 15.5% | 1.7% |
+| 32 px | 2.6% | 26.2% | 16.9% | 14.5% |
+| 64 px | 2.7% | 23.1% | 13.1% | 17.1% |
+| 92 px | 2.3% | 21.9% | 11.8% | 17.0% |
+
+Across the five glyphs, all 252, 309, 433 and 500 scan intervals eligible for intersection sorting at the respective sizes already had nondecreasing projected edge coordinates. Sorting only emits an event for a strict inversion. The sweep now calculates the original projected coordinates first and builds the sorting list only if it finds an inversion. Tied edges keep their stable order.
+
+For rectangular clipping, both endpoints sometimes project strictly inside a horizontal clip edge. In that case their heights determine whether they cross it. Endpoint touches and collinear segments retain their prior handling. Proper crossings still use the original fused intersection coordinates. This shortcut applied to 50 of 80 rectangle-edge intersection calls at 32 px, 110 of 175 at 64 px and 145 of 231 at 92 px. The 13 px samples made no such calls.
+
+Output-ring cleanup can also avoid emulated wide products when the four factors share a 32-bit shift. For a strict segment intersection on this grid, coordinates of magnitude at most 2^57 reduce to at most 2^25. Differences, products and determinants fit exactly in both binary64 and signed 64-bit arithmetic after removing the common scale. Inclusive tests, fractional intersections and larger coordinates retain the existing predicate.
+
+The byte replay covered 52,080 masks and 1,191,626,304 coverage bytes. A separate differential check used [2,048 deterministic polygon sets](../tools/emit-band-polygons.cpp), including crossings, ties, near-boundary coordinates and off-grid inputs. It compared the ordered vertices returned by rectangular clipping and by union with collinear preservation both enabled and disabled. Both builds emitted the same 2,418,240 bytes. The intersection regression also compared 20,480 generated strict predicates with the fused reference formula.

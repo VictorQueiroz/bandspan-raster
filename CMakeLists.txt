@@ -8,6 +8,7 @@ FetchContent_Declare(polygon_source
   URL_HASH SHA256=897b7ed793b6a0565f7b1d34367f2301e08d541d82aa238b5f4042b701c811dc
   PATCH_COMMAND ${GIT_EXECUTABLE} apply ${CMAKE_CURRENT_SOURCE_DIR}/renderer/intersections.patch
     ${CMAKE_CURRENT_SOURCE_DIR}/renderer/sweep-nodes.patch
+  COMMAND ${GIT_EXECUTABLE} apply ${CMAKE_CURRENT_SOURCE_DIR}/renderer/band-sweep.patch
   SOURCE_SUBDIR CPP/Clipper2Lib)
 FetchContent_MakeAvailable(polygon_source)
 set(polygon_dir ${polygon_source_SOURCE_DIR}/CPP/Clipper2Lib)

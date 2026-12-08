@@ -65,9 +65,10 @@ async function loadBenchmarks() {
   const largest = report.measurements.at(-1);
   const previous = report.baseline?.measurements.find(row => row.size === largest.size);
   if (previous) {
-    document.querySelector('#profile').textContent = 'At ' + largest.size + ' px, the Q previously exceeded the mask cache limit. ' +
-      'With larger masks eligible for reuse, repeated draws fell from ' + previous.bandspan.toFixed(2) + ' to ' +
-      largest.bandspan.toFixed(2) + ' µs per glyph. First draws still run the polygon sweep.';
+    document.querySelector('#profile').textContent = 'At ' + largest.size +
+      ' px, first draws took ' + previous.firstBandspan.toFixed(2) + ' µs on the previous build and ' +
+      largest.firstBandspan.toFixed(2) + ' µs on this build. Bandspan checks the projected order of the edges ' +
+      'before sorting them for intersections.';
   }
   document.querySelector('#protocol').textContent = report.cpu + ' · Node ' + report.node +
     ' · ' + report.font + ' · ' + report.glyphs + '. Each warmed-up WebAssembly renderer ran ' +

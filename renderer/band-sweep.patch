@@ -1,0 +1,122 @@
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.engine.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.engine.h
+@@ -238,7 +238,7 @@
+ 		inline void UpdateEdgeIntoAEL(Active *e);
+ 		void IntersectEdges(Active &e1, Active &e2, const Point64& pt);
+ 		inline void DeleteFromAEL(Active &e);
+-		inline void AdjustCurrXAndCopyToSEL(const int64_t top_y);
++		inline bool PrepareIntersectionSort(const int64_t top_y);
+ 		void DoIntersections(const int64_t top_y);
+ 		void AddNewIntersectNode(Active &e1, Active &e2, const int64_t top_y);
+ 		bool BuildIntersectList(const int64_t top_y);
+--- a/CPP/Clipper2Lib/src/clipper.engine.cpp
++++ b/CPP/Clipper2Lib/src/clipper.engine.cpp
+@@ -2150,20 +2150,27 @@
+   }
+ 
+ 
+-  inline void ClipperBase::AdjustCurrXAndCopyToSEL(const int64_t top_y)
+-  {
+-    Active* e = actives_;
+-    sel_ = e;
+-    while (e)
++  inline bool ClipperBase::PrepareIntersectionSort(const int64_t top_y)
++  {
++    int64_t previous = std::numeric_limits<int64_t>::min();
++    bool ordered = true;
++    for (Active* e = actives_; e; e = e->next_in_ael)
++    {
++      e->curr_x = TopX(*e, top_y);
++      ordered &= previous <= e->curr_x;
++      previous = e->curr_x;
++    }
++    // Only strict inversions create intersection nodes. Leave the sorting
++    // links untouched when the projected active edges are already in order.
++    if (ordered) return false;
++    sel_ = actives_;
++    for (Active* e = actives_; e; e = e->next_in_ael)
+     {
+       e->prev_in_sel = e->prev_in_ael;
+       e->next_in_sel = e->next_in_ael;
+       e->jump = e->next_in_sel;
+-      // it is safe to ignore 'joined' edges here because
+-      // if necessary they will be split in IntersectEdges()
+-      e->curr_x = TopX(*e, top_y);
+-      e = e->next_in_ael;
+-    }
++    }
++    return true;
+   }
+ 
+   bool ClipperBase::ExecuteInternal(ClipType ct, FillRule fillrule, bool use_polytrees)
+@@ -2433,7 +2440,7 @@
+ 
+     //Calculate edge positions at the top of the current scanbeam, and from this
+     //we will determine the intersections required to reach these new positions.
+-    AdjustCurrXAndCopyToSEL(top_y);
++    if (!PrepareIntersectionSort(top_y)) return false;
+     //Find all edge intersections in the current scanbeam using a stable merge
+     //sort that ensures only adjacent edges are intersecting. Intersect info is
+     //stored in FIntersectList ready to be processed in ProcessIntersectList.
+--- a/CPP/Clipper2Lib/src/clipper.rectclip.cpp
++++ b/CPP/Clipper2Lib/src/clipper.rectclip.cpp
+@@ -73,6 +73,16 @@
+   bool GetSegmentIntersection(const Point64& p1,
+     const Point64& p2, const Point64& p3, const Point64& p4, Point64& ip)
+   {
++    // Both endpoints project strictly inside the horizontal clip edge.
++    // Only their vertical classifications can affect segment intersection.
++    if (p3.y == p4.y && std::min(p1.x, p2.x) > std::min(p3.x, p4.x) &&
++        std::max(p1.x, p2.x) < std::max(p3.x, p4.x))
++    {
++      if (p1.y == p3.y) { ip = p1; return p2.y != p3.y; }
++      if (p2.y == p3.y) { ip = p2; return true; }
++      if ((p1.y < p3.y) == (p2.y < p3.y)) return false;
++      return GetLineIntersectPt(p1, p2, p3, p4, ip);
++    }
+     int res1 = CrossProductSign(p1, p3, p4);
+     int res2 = CrossProductSign(p2, p3, p4);
+     if (res1 == 0)
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.core.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.core.h
+@@ -731,6 +731,10 @@
+     const auto cd = static_cast<__int128_t>(c) * static_cast<__int128_t>(d);
+     return ab == cd;
+ #else
++    // Both products share an exact 2^64 factor. Their signed
++    // 32-bit factors fit in a single signed 64-bit multiplication.
++    if (static_cast<uint32_t>(a | b | c | d) == 0)
++      return (a >> 32) * (b >> 32) == (c >> 32) * (d >> 32);
+     // nb: unsigned values needed for calculating overflow carry
+     const auto abs_a = static_cast<uint64_t>(std::abs(a));
+     const auto abs_b = static_cast<uint64_t>(std::abs(b));
+@@ -1006,6 +1010,29 @@
+   inline bool SegmentsIntersect(const Point64& seg1a, const Point64& seg1b,
+     const Point64& seg2a, const Point64& seg2b, bool inclusive = false)
+   {
++    // Grid-aligned coordinates within +/- 2^57 have at most 26 bits of
++    // delta after dividing by 2^32. The products and their differences
++    // therefore fit exactly in binary64 (and in signed 64-bit integers).
++    if (!inclusive)
++    {
++      const auto bits = seg1a.x | seg1a.y | seg1b.x | seg1b.y |
++                        seg2a.x | seg2a.y | seg2b.x | seg2b.y;
++      constexpr int64_t bound = int64_t{1} << 57;
++      const auto fits = [](const Point64& p) {
++        return p.x >= -bound && p.x <= bound && p.y >= -bound && p.y <= bound;
++      };
++      if (static_cast<uint32_t>(bits) == 0 &&
++          fits(seg1a) && fits(seg1b) && fits(seg2a) && fits(seg2b))
++      {
++        const int64_t dx1 = (seg1b.x - seg1a.x) >> 32, dy1 = (seg1b.y - seg1a.y) >> 32;
++        const int64_t dx2 = (seg2b.x - seg2a.x) >> 32, dy2 = (seg2b.y - seg2a.y) >> 32;
++        const int64_t ox = (seg1a.x - seg2a.x) >> 32, oy = (seg1a.y - seg2a.y) >> 32;
++        const int64_t cp = dy1 * dx2 - dy2 * dx1;
++        const int64_t t1 = ox * dy2 - oy * dx2, t2 = ox * dy1 - oy * dx1;
++        return cp > 0 ? (0 < t1 && t1 < cp && 0 < t2 && t2 < cp) :
++                        (cp < t1 && t1 < 0 && cp < t2 && t2 < 0);
++      }
++    }
+     double dy1 = static_cast<double>(seg1b.y - seg1a.y);
+     double dx1 = static_cast<double>(seg1b.x - seg1a.x);
+     double dy2 = static_cast<double>(seg2b.y - seg2a.y);
