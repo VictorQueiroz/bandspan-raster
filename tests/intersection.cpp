@@ -1,4 +1,4 @@
-#include <clipper2/clipper.core.h>
+#include <clipper2/clipper.engine.h>
 
 #include <array>
 #include <cmath>
@@ -49,6 +49,29 @@ static bool checkStrictGrid() {
     return true;
 }
 
+// The long monotone diagonal doubles back before crossing an off-grid
+// segment. The split and its two winding boundaries must survive cleanup.
+static bool checkCrossingRing() {
+    using namespace Clipper2Lib;
+    constexpr std::int64_t unit = std::int64_t{1} << 32;
+    const auto grid = [=](int x, int y) { return Point64{x * unit, y * unit}; };
+    const Point64 tip{6 * unit + 1, std::int64_t{0}};
+    const Path64 subject{grid(0,0), grid(2,2), grid(3,3), grid(2,2),
+                         grid(6,6), grid(0,6), tip};
+    for (bool preserve : {false, true}) {
+        Clipper64 clipper;
+        clipper.PreserveCollinear(preserve);
+        clipper.AddSubject({subject});
+        Paths64 output;
+        if (!clipper.Execute(ClipType::Union, FillRule::NonZero, output)) return false;
+        Paths64 expected{{grid(6,6), grid(0,6), grid(3,3)}, {tip, grid(3,3)}};
+        if (preserve) expected.back().push_back(grid(2,2));
+        expected.back().push_back(grid(0,0));
+        if (output != expected) return false;
+    }
+    return true;
+}
+
 int main() {
     using Clipper2Lib::Point64;
     using Clipper2Lib::SegmentsIntersect;
@@ -68,6 +91,10 @@ int main() {
         !SegmentsIntersect(bottom, top, start, Point64{-4, -4}, true) ||
         !SegmentsIntersect(bottom, top, start, Point64{-4, 4})) {
         std::fputs("The predicate changed an exact endpoint or crossing.\n", stderr);
+        return EXIT_FAILURE;
+    }
+    if (!checkCrossingRing()) {
+        std::fputs("Cleanup changed the boundaries of a crossing ring.\n", stderr);
         return EXIT_FAILURE;
     }
     if (!checkStrictGrid()) {

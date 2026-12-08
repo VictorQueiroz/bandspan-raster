@@ -106,3 +106,22 @@ The closed-union sweep now picks the larger of the next sorted local minimum and
 Ring cleanup checks for adjacent self-intersections during the traversal that counts surviving vertices. A deletion restarts that check. A clean ring of four or more vertices can then be copied directly in its original traversal order. Rings that need repair still go through the split routine. On the exact integer grid, disjoint projections rule out a strict segment crossing. For off-grid crossings, a floating-point error bound permits early decisions away from endpoints. The original fused calculation resolves ambiguous cases. The predicate regression includes near-endpoint and off-grid segments as well as exact grid crossings.
 
 In the follow-up symbolized profile, scanline insertion accounted for 158 of 10,126 union samples (1.6%, previously 16.5%). The largest individually resolved costs were segment intersection (9.7%), active-edge updates (6.5%), and left/right join checks (7.9% together). These shares describe the samples in each profile. The separate [paired release benchmark](../website/benchmark.json) measured first-draw time reductions of 6.5%, 9.0%, 6.4%, and 6.3% at 13, 32, 64, and 92 px. The two production builds emitted identical masks across 52,080 comparisons and identical ordered vertices in all 2,048 polygon replays.
+
+## Segment intersection checks on first draw
+
+Counters in the WebAssembly union recorded strict segment predicate calls during a fresh-face batch of the five benchmark glyphs. At 13 px, every one of the 275 calls had four exactly representable grid endpoints and disjoint segment projections. The larger sizes included intersections with the clipping band at off-grid coordinates. The same direction test applies at each size.
+
+| Size | Previous predicate calls | New predicate calls | Off-grid calls rejected by the product-sign test |
+|---|---:|---:|---:|
+| 13 px | 275 | 11 | 0 |
+| 32 px | 474 | 119 | 86 |
+| 64 px | 684 | 274 | 222 |
+| 92 px | 748 | 327 | 271 |
+
+Cleanup tracks the strict horizontal and vertical directions of consecutive edges. If three edges in a row advance in the same direction along one axis, the first and third have disjoint intervals on that axis. A sliding four-vertex check establishes that all coordinates are multiples of 2³² in the range [−2⁵⁷, 2⁵⁷). In this domain the scaled determinant arithmetic is exact. Removing a vertex restarts the window from its new neighbors. Runs that turn back, contain repeated coordinates on both axes, or leave the exact grid retain the general crossing test.
+
+For off-grid segments, the denominator and each parameter numerator of a strict interior crossing must have the same sign. When two rounded products differ, their ordering certifies the sign of their fused difference. Opposite signs therefore reject a crossing early. Tied products can conceal a small residual and pass through to the existing precision checks. The synthetic regression follows a diagonal through a reversal and an off-grid crossing and checks the ordered output with both collinear policies.
+
+The counters measure branch frequency. The independently timed [benchmark](../website/benchmark.json) measures the entire first draw, including outline preparation, clipping, the rest of the union sweep and coverage accumulation.
+
+A separate CPU profile sampled 100,000 first draws at 13 px on the optimized build. Of 10,022 samples under the draw call, 3,422 included union execution. Only 19 landed in the general segment predicate (0.6% of union samples). Advancing active edges accounted for 376 of those union samples (11.0%) and left/right join checks for 334 (9.8%). Another 2,149 landed in the execution frame that contains inlined code. Instrumenting that frame by operation would distinguish the larger remaining costs.

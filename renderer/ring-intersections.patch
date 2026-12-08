@@ -1,0 +1,90 @@
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.core.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.core.h
+@@ -1056,6 +1056,19 @@
+     const double offset_y = static_cast<double>(seg1a.y - seg2a.y);
+     if (!inclusive)
+     {
++      // Rounding a product is monotone. When the two rounded products
++      // differ, the fused difference has the same strict sign. Equal
++      // products may conceal a residual and require the original predicate.
++      const double lhs = dy1 * dx2, rhs = dy2 * dx1;
++      if (lhs != rhs)
++      {
++        const bool positive = lhs > rhs;
++        const auto opposite = [positive](double a, double b) {
++          return positive ? a < b : a > b;
++        };
++        if (opposite(offset_x * dy2, offset_y * dx2) ||
++            opposite(offset_x * dy1, offset_y * dx1)) return false;
++      }
+       // Each determinant contains two x*y products. This envelope covers
+       // rounding both products, their difference, and comparison to det.
+       const double error = 0x1p-48 * (std::abs(dx1) + std::abs(dx2) + std::abs(offset_x))
+--- a/CPP/Clipper2Lib/src/clipper.engine.cpp
++++ b/CPP/Clipper2Lib/src/clipper.engine.cpp
+@@ -1646,16 +1646,29 @@
+     OutPt* startOp = outrec->pts, * op2 = startOp;
+     size_t count = 0;
+     bool needsRepair = false;
++    // Across four consecutive vertices, aligned coordinates in this range
++    // have exact binary64 determinant arithmetic after scaling by 2^-32.
++    const auto exactGrid = [](const Point64& p) -> unsigned {
++      constexpr uint64_t bias = uint64_t{1} << 57;
++      constexpr uint64_t mask = ~(2 * bias - 1) | UINT32_MAX;
++      return (((uint64_t(p.x) + bias) | (uint64_t(p.y) + bias)) & mask) == 0;
++    };
++    const auto seedGrid = [&](OutPt* p) {
++      return (exactGrid(p->prev->pt) << 2) | (exactGrid(p->pt) << 1) | exactGrid(p->next->pt);
++    };
++    const auto directions = [](const Point64& a, const Point64& b) -> unsigned {
++      return unsigned(a.x < b.x) | (unsigned(a.x > b.x) << 1) |
++             (unsigned(a.y < b.y) << 2) | (unsigned(a.y > b.y) << 3);
++    };
++    unsigned incoming = directions(op2->prev->pt, op2->pt);
++    unsigned outgoing = directions(op2->pt, op2->next->pt);
++    unsigned gridWindow = seedGrid(op2);
+     for (; ; )
+     {
+       //NB if preserveCollinear == true, then only remove 180 deg. spikes
+-      const auto between = [](int64_t a, int64_t b, int64_t c) {
+-        return (a < b && b < c) || (a > b && b > c);
+-      };
+-      // A strict interior coordinate excludes duplicates and a collinear reversal.
+-      const bool keep = preserve_collinear_ &&
+-        (between(op2->prev->pt.x, op2->pt.x, op2->next->pt.x) ||
+-         between(op2->prev->pt.y, op2->pt.y, op2->next->pt.y));
++      // A shared strict direction places this vertex between its neighbors.
++      const unsigned monotoneAxes = incoming & outgoing;
++      const bool keep = preserve_collinear_ && monotoneAxes;
+       if (!keep && IsCollinear(op2->prev->pt, op2->pt, op2->next->pt) &&
+         (op2->pt == op2->prev->pt ||
+           op2->pt == op2->next->pt || !preserve_collinear_ ||
+@@ -1671,12 +1684,27 @@
+           return 0;
+         }
+         needsRepair = false;
++        incoming = directions(op2->prev->pt, op2->pt);
++        outgoing = directions(op2->pt, op2->next->pt);
++        gridWindow = seedGrid(op2);
+         count = 0;
+         startOp = op2;
+         continue;
+       }
++      const unsigned following = directions(op2->next->pt, op2->next->next->pt);
+       if (!needsRepair && op2->prev != op2->next->next)
+-        needsRepair = SegmentsIntersect(op2->prev->pt, op2->pt, op2->next->pt, op2->next->next->pt);
++      {
++        const auto& a = op2->prev->pt;
++        const auto& b = op2->pt;
++        const auto& c = op2->next->pt;
++        const auto& d = op2->next->next->pt;
++        gridWindow = ((gridWindow << 1) | exactGrid(d)) & 15;
++        // Three edges advancing in one direction separate the outer two.
++        if (gridWindow != 15 || !(monotoneAxes & following))
++          needsRepair = SegmentsIntersect(a,b,c,d);
++      }
++      incoming = outgoing;
++      outgoing = following;
+       ++count;
+       op2 = op2->next;
+       if (op2 == startOp) break;
