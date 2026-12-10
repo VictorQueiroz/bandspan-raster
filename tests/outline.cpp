@@ -330,6 +330,40 @@ int main() {
                  "preserving collinear vertices must restore the existing oblique midpoint at the band cap"))
         return 1;
 
+    // The same oblique segment can end at the move point explicitly. When
+    // the next edge leaves the band, clipping removes the duplicate endpoint.
+    constexpr std::array explicitCap{capStart, lowerRight, lowerLeft, upperLeft, outside, midpoint,
+        OutlineCommand{OutlineOp::Line, capStart.first, {}, {}}};
+    std::fill(joined.begin(), joined.end(), 0);
+    if (!require(rasterizeOutline({joined, width, height}, explicitCap, 4, 40, trackClosing) &&
+                 joined == rotated, "an explicit return leaving the band must simplify the oblique midpoint"))
+        return 1;
+
+    // Inspect the clipped ring before coverage integration. The final vertical
+    // run returns to its starting boundary through two distinct interior joints.
+    {
+        using namespace contour_scan::detail;
+        Outline path;
+        path.move({9.5, 13});
+        path.line({5, 14});
+        path.line({5, 10});
+        path.line({12, 10});
+        path.line({12, 16});
+        path.line({9.5, 16});
+        path.line({9.5, 14.25});
+        path.line({9.5, 13.75});
+        path.close();
+        const Clipper2Lib::Rect64 band{-20 * polygonUnit, 13 * polygonUnit,
+                                        20 * polygonUnit, 23 * polygonUnit};
+        auto clipped = Clipper2Lib::RectClip(band, path.contours);
+        restoreBandVertices(clipped, path, band);
+        const Clipper2Lib::Point64 joint{19 * polygonUnit / 2, 57 * polygonUnit / 4};
+        if (!require(std::ranges::any_of(clipped, [&](const auto &ring) {
+                return std::ranges::find(ring, joint) != ring.end();
+            }), "the clipped vertical return must keep its penultimate source joint"))
+            return 1;
+    }
+
     constexpr std::array closingBelowBand{
         OutlineCommand{OutlineOp::Move, {-15.384, 4.372}, {}, {}},
         OutlineCommand{OutlineOp::Cubic, {46.776, -7.724}, {48.036, -6.548}, {50.808, -3.608}},

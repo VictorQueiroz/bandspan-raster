@@ -136,11 +136,16 @@ public:
         auto &contour = contours.back();
         const auto start = contour.front(), stop = contour.back();
         // An implicit return to the baseline is represented by the circular edge list.
+        explicitReturns.push_back(stop == start);
         clipClosures.push_back((stop == start && !implicitReturn) || start.y != 0);
         appendLine(first);
         implicitReturn = false;
         if (contour.size() > 1 && contour.back() == contour.front())
             contour.pop_back();
+    }
+
+    bool hasExplicitReturn(std::size_t index) const {
+        return index < explicitReturns.size() && explicitReturns[index];
     }
 
     bool hasClipClosure(std::size_t index) const {
@@ -164,7 +169,7 @@ private:
     Point first{}, current{}, snapped{};
     bool contourOpen{};
     bool implicitReturn{};
-    std::vector<bool> clipClosures;
+    std::vector<bool> clipClosures, explicitReturns;
     std::vector<std::array<std::int64_t, 3>> verticalQuadratics, descendingQuadratics;
 
     template <typename EdgeList>
@@ -378,6 +383,18 @@ inline void restoreBandVertices(Clipper2Lib::Paths64 &clipped, const Outline &ou
     std::vector<std::array<std::int64_t, 6>> vertices;
     for (std::size_t i = 0; i < outline.contours.size(); ++i) {
         const auto &path = outline.contours[i];
+        // At a duplicated boundary start the ring can rotate back to the
+        // penultimate vertex of the closing run before collinear cleanup.
+        if (path.size() >= 5 && path.front().y == band.top) {
+            const auto cap = path[path.size() - 3], joint = path[path.size() - 2], end = path.back();
+            const bool horizontalReturn = end.y == band.top && outline.hasExplicitReturn(i) &&
+                2 * joint.x == cap.x + end.x && 2 * joint.y == cap.y + end.y;
+            const bool verticalRun = path[1].y < band.top && end.y > band.top &&
+                cap.x == joint.x && joint.x == end.x && end.x != path.front().x;
+            if ((horizontalReturn || verticalRun) && cap.y < band.bottom &&
+                cap.y > joint.y && joint.y > end.y)
+                vertices.push_back({cap.x, cap.y, end.x, end.y, joint.x, joint.y});
+        }
         // An explicit oblique return can move the ring start to the midpoint.
         // A vertical return leaves its predecessor eligible for collinear cleanup.
         if (band.top == 0 && path.size() >= 5 && path.front().y == band.top) {
@@ -416,10 +433,20 @@ inline void restoreBandVertices(Clipper2Lib::Paths64 &clipped, const Outline &ou
         // Keep an oblique midpoint when the source contour starts on the same
         // lower boundary as the directed run's endpoint.
         if (path.size() < 3 || path.front().y != band.top) continue;
+        // A clipped closing run rotates the ring start back across the final
+        // vertex. A longer vertical run retains its preceding interior joint.
+        if (path.size() >= 5 && path[1].y > band.top) {
+            const auto start = path.front(), end = path.back();
+            const auto joint = path[path.size() - 2], cap = path[path.size() - 3];
+            if (start.x == end.x && end.x == joint.x && joint.x == cap.x &&
+                start.y < end.y && end.y < joint.y && joint.y < cap.y && cap.y < band.bottom)
+                vertices.push_back({cap.x, cap.y, start.x, start.y, joint.x, joint.y});
+        }
         auto from = path[path.size() - 2], middle = path.back();
         for (const auto &to : path) {
             if (band.top < from.y && from.y < band.bottom &&
                 to.y == band.top && from.x != to.x &&
+                (&to != &path.front() || !outline.hasExplicitReturn(i) || path[1].y >= band.top) &&
                 2 * middle.x == from.x + to.x && 2 * middle.y == from.y + to.y)
                 vertices.push_back({from.x, from.y, to.x, to.y, middle.x, middle.y});
             from = middle;
@@ -470,6 +497,37 @@ inline void simplifyClippedObliqueHead(Clipper2Lib::Path64 &ring, const Clipper2
         return std::ranges::find(contour, intersection) != contour.end();
     }))
         ring.erase(ring.begin());
+}
+
+// Rectangular clipping may leave a redundant collinear vertex at the ring
+// start. Look up its source neighbors to distinguish it from a retained joint.
+inline void simplifyClippedReturn(Clipper2Lib::Path64 &ring, const Clipper2Lib::Rect64 &band,
+                                  const Clipper2Lib::Paths64 &contours) {
+    if (ring.size() < 4) return;
+    const auto before = ring.back(), head = ring.front(), next = ring[1];
+    if (!Clipper2Lib::IsCollinear(before, head, next)) return;
+    const bool bevel = before.y == band.top && before.x == next.x &&
+        before.y < head.y && head.y < next.y && ring[2].x != next.x && ring[2].y == band.top;
+    const bool oblique = next.y == band.top && before.x != next.x && before.y > head.y && head.y > next.y;
+    if (!bevel && !oblique) return;
+    for (const auto &source : contours) {
+        if (source.size() < 5) continue;
+        if (bevel && source.front().y < band.top &&
+            source.back().y == head.y && Clipper2Lib::IsCollinear(next, source.back(), source.front()) &&
+            source[source.size() - 2] == next && source[source.size() - 3] == head) {
+            ring.erase(ring.begin());
+            return;
+        }
+        if (oblique && source.front() == next && source[1].y < band.top) {
+            auto i = source.size();
+            while (i && Clipper2Lib::IsCollinear(before, next, source[i - 1])) --i;
+            if (source.size() - i >= 4 && source[i] == before &&
+                std::ranges::find(source.begin() + i, source.end() - 2, head) != source.end() - 2) {
+                ring.erase(ring.begin());
+                return;
+            }
+        }
+    }
 }
 
 inline void simplifyClippedVerticalHead(Clipper2Lib::Path64 &ring, const Clipper2Lib::Rect64 &slab,
@@ -576,9 +634,11 @@ inline void accumulatePolygons(const Outline &outline, int left, int right, int 
         }
         if (band != firstBand) clipper.Clear();
         if (outline.trackClosingVerticalRuns) {
-            for (auto &ring : clipped)
+            for (auto &ring : clipped) {
+                simplifyClippedReturn(ring, slab, outline.contours);
                 simplifyClippedObliqueHead(ring, slab, outline.contours,
                                            bandEnd == top && bandEnd - band < polygonBandHeight);
+            }
         }
         if (preserveCollinear) restoreBandVertices(clipped, outline, slab);
         if (!clippedVerticalClosures.empty()) {
@@ -623,6 +683,28 @@ inline void accumulatePolygons(const Outline &outline, int left, int right, int 
                         (next.y >> polygonFraction) == ((following.y - 1) >> polygonFraction);
                     const bool fillsBand = previous.y == band * polygonUnit && following.y == bandEnd * polygonUnit;
                     if (next.x == following.x && next.y < following.y) {
+                        // Two upward edges in a self-overlapping clipped ring can
+                        // have the same endpoint. Union emits the outer edge once.
+                        if (outline.trackClosingVerticalRuns && following.y == slab.bottom &&
+                            std::ranges::any_of(clipped, [&](const auto &ring) {
+                                bool outer = false, inner = false;
+                                auto from = ring.back();
+                                for (const auto &to : ring) {
+                                    if (to == following) {
+                                        outer |= from == previous;
+                                        inner |= from == next;
+                                    }
+                                    from = to;
+                                }
+                                if (!outer || !inner) return false;
+                                // An outer edge encountered second subsumes the earlier
+                                // inner edge. The opposite insertion order keeps the joint.
+                                return std::ranges::any_of(outline.contours, [&](const auto &source) {
+                                    const auto joint = std::ranges::find(source, next);
+                                    return joint != source.end() &&
+                                        std::find(std::next(joint), source.end(), previous) != source.end();
+                                });
+                            })) continue;
                         const bool join = outline.trackVerticalQuadratics
                             ? splitTail && std::ranges::binary_search(quadratics,
                                   std::array{next.x, next.y, following.y})
@@ -694,7 +776,7 @@ inline void accumulatePolygons(const Outline &outline, int left, int right, int 
                         // A source that crosses the lower cap repeatedly can
                         // be split into separate rings during boundary cleanup.
                         // The cleaned terminal ring no longer carries that joint.
-                        const bool disconnected = bandEnd == top && bandEnd - band < polygonBandHeight &&
+                        const bool disconnected =
                             std::ranges::any_of(outline.contours, [&](const auto &source) {
                                 const auto size = source.size();
                                 if (size < 4 || source.front().y != previous.y ||
@@ -704,7 +786,8 @@ inline void accumulatePolygons(const Outline &outline, int left, int right, int 
                                 auto before = source.back();
                                 for (const auto point : source) {
                                     if ((before.y < slab.top) != (point.y < slab.top) && ++crossings > 2)
-                                        return true;
+                                        return (bandEnd == top && bandEnd - band < polygonBandHeight) ||
+                                            RectClip(slab, source).size() > 1;
                                     before = point;
                                 }
                                 return false;
